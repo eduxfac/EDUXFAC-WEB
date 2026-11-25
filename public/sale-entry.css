@@ -9,6 +9,12 @@
 .sale-entry-screen #cart .cart-row{padding-top:3px;padding-bottom:3px}.sale-entry-screen #cart .cart-price-input{height:28px}.sale-entry-screen #cart .cart-price-original{line-height:10px;margin-top:1px}.sale-entry-screen #cart .qty input,.sale-entry-screen #cart .qty button{height:26px}
 .sale-entry-screen .sale-products-table{min-width:650px;table-layout:fixed}.sale-entry-screen .sale-products-table .sale-col-stock{width:58px}.sale-entry-screen .sale-products-table .sale-col-product{width:38%}.sale-entry-screen .sale-products-table .sale-col-lab{width:auto}.sale-entry-screen .sale-products-table .sale-col-cost{width:78px}.sale-entry-screen .sale-products-table .sale-col-price{width:82px}.sale-entry-screen .sale-products-table .sale-col-margin{width:82px}.sale-entry-screen .sale-products-table th{font-size:11px;padding:8px 6px}.sale-entry-screen .sale-products-table td{padding:8px 6px;font-size:12px}.sale-entry-screen .sale-products-table td:first-child,.sale-entry-screen .sale-products-table th:first-child{text-align:center}.sale-entry-screen .sale-products-table .stock-badge{min-width:24px;padding:4px;border-radius:5px}.sale-entry-screen .sale-products-table .sale-product-name b{font-size:12px}.sale-entry-screen .sale-products-table .sale-product-sub{font-size:10px}.sale-entry-screen .sale-products-table .sale-search-price{display:inline-block;background:#e2efff;border:1px solid #a4c9ff;border-radius:5px;padding:5px 7px;color:#0055ac;font-size:12px;font-weight:800;white-space:nowrap}.sale-entry-screen .sale-products-table .price-stack{white-space:nowrap}
 
-#sales .sale-product-expiry{margin-top:4px;font-size:11px;line-height:1.4;font-weight:600;color:#21446f;overflow-wrap:normal}
+#sales .sale-product-expiry{display:flex;align-items:center;gap:5px;margin-top:4px;font-size:12px;line-height:1.4;font-weight:800;color:#10233f;overflow-wrap:normal}
 #sales .sale-product-expiry time{white-space:nowrap}
-#sales .sale-product-expiry-empty{color:#607794;font-weight:400}
+#sales .sale-product-expiry-empty{color:#52647a}
+#sales .sale-expiry-dot{display:inline-block;width:10px;height:10px;flex:0 0 10px;border-radius:50%;background:#8995a5}
+#sales .sale-expiry-blue .sale-expiry-dot{background:#1689ed}
+#sales .sale-expiry-green .sale-expiry-dot{background:#19b579}
+#sales .sale-expiry-orange .sale-expiry-dot{background:#f28b19}
+#sales .sale-expiry-red .sale-expiry-dot{background:#eb3548}
+#sales .sale-expiry-expired .sale-expiry-dot{background:#983bc4}

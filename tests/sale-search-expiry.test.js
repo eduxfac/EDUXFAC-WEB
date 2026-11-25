@@ -14,6 +14,22 @@ test('Vencimiento: fecha local legible y ausencia de registro',()=>{
  }
 });
 
+test('Colores: límites por meses calendario, vencidos y fecha de Lima',()=>{
+ const context=vm.createContext({});
+ vm.runInContext(html.slice(html.indexOf('function saleProductExpiryHtml('),html.indexOf('function renderProducts(){')),context);
+ const now=new Date('2026-11-26T02:00:00Z'); // 25 de noviembre en Lima.
+ for(const [date,color] of [['2026-11-24','expired'],['2026-11-25','red'],['2026-12-01','red'],['2027-02-25','red'],['2027-02-26','orange'],['2027-05-25','orange'],['2027-05-26','green'],['2027-06-25','green'],['2027-07-25','green'],['2027-11-25','green'],['2027-11-26','blue']]){
+  const result=context.saleProductExpiryHtml(date,now);
+  assert.ok(result.includes('sale-expiry-'+color+'"'),date+': '+result);
+  assert.match(result,/sale-expiry-dot/);
+ }
+ assert.match(context.saleProductExpiryHtml('2027-02-28',new Date('2026-11-30T12:00:00Z')),/sale-expiry-red/);
+ assert.match(context.saleProductExpiryHtml('2027-02-30',now),/Sin registro/);
+ const render=html.slice(html.indexOf('function renderProducts(){'),html.indexOf('async function loadProducts('));
+ assert.ok(!render.includes('p.codigo_anterior'));
+ assert.ok(render.includes('saleProductExpiryHtml(p.fecha_vencimiento)'));
+});
+
 test('Buscador: vencimiento más próximo con stock, aislado por sucursal y empresa',async t=>{
  const f=await createFixture();t.after(()=>f.close());
  await f.query('delete from lotes where producto_id=$1',[ids.productoA]);
