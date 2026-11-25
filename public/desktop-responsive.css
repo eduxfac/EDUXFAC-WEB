@@ -271,11 +271,12 @@
   #purchases .purchase-table tbody td:nth-child(10)::before { content: "Importe"; }
   #purchases .purchase-table tbody td:nth-child(11)::before { content: "Acciones"; }
   #paRows td:nth-child(1)::before { content: "Código"; }
-  #paRows td:nth-child(2)::before { content: "Producto"; }
-  #paRows td:nth-child(3)::before { content: "Precio"; }
-  #paRows td:nth-child(4)::before { content: "Mínimo"; }
-  #paRows td:nth-child(5)::before { content: "Estado"; }
-  #paRows td:nth-child(6)::before { content: "Acciones"; }
+  #paRows td:nth-child(2)::before { content: "Código de barras"; }
+  #paRows td:nth-child(3)::before { content: "Producto"; }
+  #paRows td:nth-child(4)::before { content: "Precio"; }
+  #paRows td:nth-child(5)::before { content: "Mínimo"; }
+  #paRows td:nth-child(6)::before { content: "Estado"; }
+  #paRows td:nth-child(7)::before { content: "Acciones"; }
   #uaRows td:nth-child(1)::before { content: "Usuario"; }
   #uaRows td:nth-child(2)::before { content: "Accesos"; }
   #uaRows td:nth-child(3)::before { content: "Estado"; }
