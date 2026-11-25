@@ -1,0 +1,51 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {readFileSync} from 'node:fs';
+import {createFixture,ids} from './helpers/initial-inventory-template-fixture.js';
+
+const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+test('Vencidos: filtro, fechas deshabilitadas y solicitud sin rango obligatorio',async()=>{
+ const nodes=new Map();
+ const $=id=>{if(!nodes.has(id))nodes.set(id,{value:'',classList:{toggle(){}},disabled:false});return nodes.get(id)};
+ const context=vm.createContext({$,URLSearchParams,reportCenterType:'expiry',reportMeta:{expiry:{title:'Vencimientos',desc:'Lotes'}},document:{querySelectorAll:()=>[]},rcSetKpis(){},reportBranchOptions(){},peruISODate:()=> '2026-11-25',state:{reportGlobal:false},renderReportCenter:d=>{context.rendered=d},api:async url=>{context.request=url;return {rows:[]}}});
+ const load=(from,to)=>vm.runInContext(html.slice(html.indexOf(from),html.indexOf(to,html.indexOf(from))),context);
+ load('function salesReportFilterKey(){','function loadReportSellers(){');
+ load('function updateReportCenterUi(){','function renderReportCenter(d)');
+ load('function syncExpiryReportDates(){','function selectReportCenter(type)');
+ $('repBranch').value='branch';$('repExpiryDays').value='expired';
+ context.syncExpiryReportDates();
+ assert.equal($('repFrom').value,'');assert.equal($('repTo').value,'');
+ assert.equal($('repFrom').disabled,true);assert.equal($('repTo').disabled,true);
+ assert.match($('repStatus').textContent,/Solo lotes ya vencidos/);
+ await context.loadReportCenter();
+ assert.equal(new URL('https://example.test'+context.request).searchParams.get('dias'),'expired');
+ assert.ok(context.rendered);
+ const oldKey=context.salesReportFilterKey();$('repExpiryDays').value='30';context.syncExpiryReportDates();
+ assert.equal($('repFrom').disabled,false);assert.equal($('repFrom').value,'2026-11-25');assert.equal($('repTo').value,'2026-12-25');
+ assert.notEqual(context.salesReportFilterKey(),oldKey);
+ assert.match(html,/<option value="expired">Vencidos<\/option><option value="30">/);
+});
+
+test('Reporte vencidos: incluye antiguos, excluye hoy/futuros/sin stock y respeta sucursal',async t=>{
+ const f=await createFixture();t.after(()=>f.close());
+ await f.query('delete from lotes where producto_id=$1',[ids.productoA]);
+ const {today,yesterday,tomorrow}=(await f.query("select (current_timestamp at time zone 'America/Lima')::date::text today,((current_timestamp at time zone 'America/Lima')::date-1)::text yesterday,((current_timestamp at time zone 'America/Lima')::date+1)::text tomorrow")).rows[0];
+ const lot=(branch,name,date,qty)=>f.query('insert into lotes(producto_id,sucursal_id,numero_lote,fecha_vencimiento,cantidad_inicial,cantidad_disponible,costo_unitario) values($1,$2,$3,$4,$5,$5,2)',[ids.productoA,branch,name,date,qty]);
+ for(const [name,date,qty] of [['ANTIGUO','2000-01-01',4],['AYER',yesterday,3],['HOY',today,10],['FUTURO',tomorrow,12],['SIN-FECHA',null,8],['AGOTADO',yesterday,0],['NEGATIVO',yesterday,-2]])await lot(ids.sucursalA,name,date,qty);
+ await lot(ids.sucursalA2,'OTRA-SUCURSAL',yesterday,9);
+ const endpoint='/api/reports/center/expiry?sucursal_id='+ids.sucursalA;
+ const result=await f.request(endpoint+'&dias=expired',{token:f.tokenA});
+ assert.equal(result.status,200,JSON.stringify(result.data));
+ assert.deepEqual(result.data.rows.map(r=>r.numero_lote),['ANTIGUO','AYER']);
+ assert.ok(result.data.rows.every(r=>r.estado==='VENCIDO'&&Number(r.dias)<0));
+ assert.equal(result.data.summary.lotes,2);assert.equal(result.data.summary.vencidos,2);assert.equal(result.data.summary.criticos,0);
+ assert.equal(Number(result.data.summary.unidades),7);assert.equal(Number(result.data.summary.valor),14);
+ const range=await f.request(endpoint+'&dias=30&desde='+today+'&hasta='+tomorrow,{token:f.tokenA});
+ assert.equal(range.status,200);assert.deepEqual(range.data.rows.map(r=>r.numero_lote),['HOY','FUTURO']);
+ assert.equal((await f.request(endpoint+'&dias=expired&desde='+today+'&hasta='+tomorrow,{token:f.tokenA})).data.rows.length,2);
+ assert.equal((await f.request(endpoint+'&dias=expired',{token:f.tokenB})).status,403);
+ assert.equal((await f.request(endpoint+'&dias=expired')).status,401);
+ await f.query('update lotes set cantidad_disponible=0 where producto_id=$1 and fecha_vencimiento<$2::date',[ids.productoA,today]);
+ const empty=await f.request(endpoint+'&dias=expired',{token:f.tokenA});assert.equal(empty.status,200);assert.equal(empty.data.rows.length,0);assert.equal(empty.data.summary.lotes,0);
+});

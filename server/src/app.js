@@ -1763,8 +1763,9 @@ app.get('/api/reports/center/:type', requireAuth, async (req,res)=>{
     const top=Math.min(200,Math.max(1,Number(req.query.top||20)||20));
     const days=Math.min(3650,Math.max(1,Number(req.query.dias||90)||90));
     const orderKey=['unidades','ventas','utilidad'].includes(String(req.query.orden||''))?String(req.query.orden):'unidades';
-    if(!/^\d{4}-\d{2}-\d{2}$/.test(from)||!/^\d{4}-\d{2}-\d{2}$/.test(to)) throw new Error('Fechas inválidas.');
-    if(from>to) throw new Error('La fecha inicio no puede ser posterior a la fecha fin.');
+    const expiredOnly=type==='expiry'&&req.query.dias==='expired';
+    if(!expiredOnly&&(!/^\d{4}-\d{2}-\d{2}$/.test(from)||!/^\d{4}-\d{2}-\d{2}$/.test(to))) throw new Error('Fechas inválidas.');
+    if(!expiredOnly&&from>to) throw new Error('La fecha inicio no puede ser posterior a la fecha fin.');
     if(branch) await ensureBranchAccess(pool,req.user,branch);
     const empresa=req.user.empresa_id;
     const saleDate=`(v.created_at at time zone 'America/Lima')::date between $3::date and $4::date`;
@@ -1822,14 +1823,16 @@ app.get('/api/reports/center/:type', requireAuth, async (req,res)=>{
     }
 
     if(type==='expiry'){
-      if(!req.query.desde||!req.query.hasta)throw new Error('Seleccione Fecha inicio y Fecha fin.');
-      const p=[empresa,branch,from,to];
-      const where=`p.empresa_id=$1 and ($2::uuid is null or l.sucursal_id=$2) and l.cantidad_disponible>0 and l.fecha_vencimiento is not null and l.fecha_vencimiento between $3::date and $4::date`;
+      if(!expiredOnly&&(!req.query.desde||!req.query.hasta))throw new Error('Seleccione Fecha inicio y Fecha fin.');
+      const p=expiredOnly?[empresa,branch]:[empresa,branch,from,to];
+      const today="(current_timestamp at time zone 'America/Lima')::date";
+      const period=expiredOnly?`l.fecha_vencimiento<${today}`:'l.fecha_vencimiento between $3::date and $4::date';
+      const where=`p.empresa_id=$1 and ($2::uuid is null or l.sucursal_id=$2) and l.cantidad_disponible>0 and l.fecha_vencimiento is not null and ${period}`;
       const [list,sum]=await Promise.all([
-        pool.query(`select p.codigo_interno,p.nombre,l.numero_lote,l.fecha_vencimiento::text fecha_vencimiento,(l.fecha_vencimiento-current_date)::int dias,l.cantidad_disponible::numeric(14,3) stock,l.costo_unitario::numeric(14,4) costo_unitario,(l.cantidad_disponible*l.costo_unitario)::numeric(14,2) valor,case when l.fecha_vencimiento<current_date then 'VENCIDO' when l.fecha_vencimiento<=current_date+30 then 'CRÍTICO' else 'PRÓXIMO' end estado from lotes l join productos p on p.id=l.producto_id where ${where} order by l.fecha_vencimiento,p.nombre limit 1000`,p),
-        pool.query(`select count(*)::int lotes,count(*) filter(where l.fecha_vencimiento<current_date)::int vencidos,count(*) filter(where l.fecha_vencimiento>=current_date and l.fecha_vencimiento<=current_date+30)::int criticos,coalesce(sum(l.cantidad_disponible),0)::numeric(14,3) unidades,coalesce(sum(l.cantidad_disponible*l.costo_unitario),0)::numeric(14,2) valor from lotes l join productos p on p.id=l.producto_id where ${where}`,p)
+        pool.query(`select p.codigo_interno,p.nombre,l.numero_lote,l.fecha_vencimiento::text fecha_vencimiento,(l.fecha_vencimiento-${today})::int dias,l.cantidad_disponible::numeric(14,3) stock,l.costo_unitario::numeric(14,4) costo_unitario,(l.cantidad_disponible*l.costo_unitario)::numeric(14,2) valor,case when l.fecha_vencimiento<${today} then 'VENCIDO' when l.fecha_vencimiento<=${today}+30 then 'CRÍTICO' else 'PRÓXIMO' end estado from lotes l join productos p on p.id=l.producto_id where ${where} order by l.fecha_vencimiento,p.nombre limit 1000`,p),
+        pool.query(`select count(*)::int lotes,count(*) filter(where l.fecha_vencimiento<${today})::int vencidos,count(*) filter(where l.fecha_vencimiento>=${today} and l.fecha_vencimiento<=${today}+30)::int criticos,coalesce(sum(l.cantidad_disponible),0)::numeric(14,3) unidades,coalesce(sum(l.cantidad_disponible*l.costo_unitario),0)::numeric(14,2) valor from lotes l join productos p on p.id=l.producto_id where ${where}`,p)
       ]);
-      return res.json({descripcion:`Lotes con vencimiento entre ${from} y ${to} (inclusive)`,summary:sum.rows[0],rows:list.rows});
+      return res.json({descripcion:expiredOnly?'Solo lotes vencidos con stock disponible, anteriores a hoy (hora de Perú)':`Lotes con vencimiento entre ${from} y ${to} (inclusive)`,summary:sum.rows[0],rows:list.rows});
     }
 
     if(type==='top-products'||type==='low-products'){

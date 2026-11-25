@@ -759,7 +759,7 @@ input[type="search"]:focus,input[placeholder*="Buscar" i]:focus,input[placeholde
 <label id="repExtraLabel">Buscar<input id="repSearch" class="input" placeholder="Producto, cliente, comprobante..."></label>
 <label id="repTopLabel" class="hidden">Mostrar<select id="repTop" class="input"><option value="10">Top 10</option><option value="20" selected>Top 20</option><option value="50">Top 50</option><option value="200">Todos (hasta 200)</option></select></label>
 <label id="repOrderLabel" class="hidden">Ordenar por<select id="repOrder" class="input"><option value="unidades">Unidades</option><option value="ventas">Monto vendido</option><option value="utilidad">Utilidad</option></select></label>
-<label id="repExpiryLabel" class="hidden">Vence en<select id="repExpiryDays" class="input"><option value="30">30 días</option><option value="60">60 días</option><option value="90" selected>90 días</option><option value="180">180 días</option><option value="365">365 días</option><option value="manual">Manual</option></select></label>
+<label id="repExpiryLabel" class="hidden">Vence en<select id="repExpiryDays" class="input"><option value="expired">Vencidos</option><option value="30">30 días</option><option value="60">60 días</option><option value="90" selected>90 días</option><option value="180">180 días</option><option value="365">365 días</option><option value="manual">Manual</option></select></label>
 <div class="report-filter-actions"><button id="rpReportReload" type="button" class="btn primary" data-edux-action="loadReportCenter()">🔎 Buscar</button><button id="repClear" type="button" class="btn secondary" data-edux-action="clearReportCenter()">Limpiar</button></div></div></div>
 <div class="grid kpis report-center-kpis"><div class="card kpi"><span class="muted" id="rcKpi1Label">Ventas</span><b id="rcKpi1">S/ 0.00</b></div><div class="card kpi"><span class="muted" id="rcKpi2Label">Tickets</span><b id="rcKpi2">0</b></div><div class="card kpi"><span class="muted" id="rcKpi3Label">Unidades</span><b id="rcKpi3">0</b></div><div class="card kpi"><span class="muted" id="rcKpi4Label">Costo</span><b id="rcKpi4">S/ 0.00</b></div><div class="card kpi"><span class="muted" id="rcKpi5Label">Utilidad</span><b id="rcKpi5">S/ 0.00</b></div></div>
 <div class="hidden" aria-hidden="true"><select id="repMethod"><option value="">Todos</option></select><select id="repUser"><option value="">Todos</option></select><select id="repDocType"><option value="">Todos</option></select><span id="repSales">S/ 0.00</span><span id="repTickets">0</span><span id="repUnits">0</span><span id="repCost">S/ 0.00</span><span id="repProfit">S/ 0.00</span><span id="repAvg">S/ 0.00</span></div>
@@ -1959,7 +1959,7 @@ function renderSalesProductDetail(details){
 }
 
 let reportSellerScope=null,reportSellerPromise=null,reportSellerRequest=0,reportSalesFilterKey=null;
-function salesReportFilterKey(){return JSON.stringify(['repFrom','repTo','repBranch','repSearch','repSeller'].map(id=>$(id)?.value||''));}
+function salesReportFilterKey(){return JSON.stringify(['repFrom','repTo','repBranch','repSearch','repSeller',...(reportCenterType==='expiry'?['repExpiryDays']:[])].map(id=>$(id)?.value||''));}
 function loadReportSellers(){
  const scope=$('repBranch').value,select=$('repSeller');
  if(reportSellerScope===scope&&reportSellerPromise)return reportSellerPromise;
@@ -1974,14 +1974,16 @@ function loadReportSellers(){
  })();return reportSellerPromise;
 }
 function updateReportCenterUi(){
+ const expiredOnly=reportCenterType==='expiry'&&$('repExpiryDays').value==='expired';
+ for(const id of ['repFrom','repTo'])$(id).disabled=expiredOnly;
  $('repSellerLabel').classList.toggle('hidden',reportCenterType!=='sales');
  if(reportCenterType==='sales')loadReportSellers().catch(e=>{$('repStatus').textContent=e.message;});
- document.querySelectorAll('[data-report-type]').forEach(b=>b.classList.toggle('active',b.dataset.reportType===reportCenterType));const m=reportMeta[reportCenterType];$('rcTitle').textContent=m.title;$('repStatus').textContent=m.desc+' · Pulsa Buscar.';
+ document.querySelectorAll('[data-report-type]').forEach(b=>b.classList.toggle('active',b.dataset.reportType===reportCenterType));const m=expiredOnly?{...reportMeta[reportCenterType],desc:'Solo lotes ya vencidos con stock disponible; incluye todas las fechas anteriores a hoy'}:reportMeta[reportCenterType];$('rcTitle').textContent=m.title;$('repStatus').textContent=m.desc+' · Pulsa Buscar.';
  const productType=['top-products','low-products'].includes(reportCenterType);$('repTopLabel').classList.toggle('hidden',!productType);$('repOrderLabel').classList.toggle('hidden',!productType);$('repExpiryLabel').classList.toggle('hidden',reportCenterType!=='expiry');$('repExtraLabel').classList.toggle('hidden',['expiry','management','payments'].includes(reportCenterType));
  reportCenterData=null;rcSetKpis([]);$('repSalesRows').innerHTML='<tr><td colspan="8" class="muted">Pulsa Buscar para generar este reporte.</td></tr>'; if($('salesProductDetail'))$('salesProductDetail').classList.toggle('hidden',reportCenterType!=='sales'); if($('salesProductDetailRows')){$('salesProductDetailRows').className='sales-detail-empty';$('salesProductDetailRows').textContent='Pulsa Buscar para ver el detalle de productos.';}
 }
 async function loadReportCenter(){
- try{if(reportCenterType==='expiry'&&(!$('repFrom').value||!$('repTo').value||$('repFrom').value>$('repTo').value))throw new Error('Seleccione un rango de fechas válido: inicio no puede ser posterior a fin.');reportBranchOptions();if(reportCenterType==='sales')await loadReportSellers();const requestedType=reportCenterType,filterKey=salesReportFilterKey();if(!$('repBranch').value&&!state.reportGlobal)throw new Error('No tienes sucursales autorizadas para este reporte.');const qs=new URLSearchParams({desde:$('repFrom').value,hasta:$('repTo').value});if($('repBranch').value)qs.set('sucursal_id',$('repBranch').value);if($('repSearch').value.trim())qs.set('q',$('repSearch').value.trim());if(reportCenterType==='sales'&&$('repSeller').value)qs.set('usuario_id',$('repSeller').value);qs.set('top',$('repTop').value||'20');qs.set('orden',$('repOrder').value||'unidades');qs.set('dias',$('repExpiryDays').value||'90');$('repStatus').textContent='Generando reporte…';const d=await api('/api/reports/center/'+encodeURIComponent(reportCenterType)+'?'+qs.toString());if(requestedType!==reportCenterType||(['sales','expiry'].includes(requestedType)&&filterKey!==salesReportFilterKey()))return;reportCenterData=d;reportSalesFilterKey=filterKey;renderReportCenter(d);}
+ try{if(reportCenterType==='expiry'&&$('repExpiryDays').value!=='expired'&&(!$('repFrom').value||!$('repTo').value||$('repFrom').value>$('repTo').value))throw new Error('Seleccione un rango de fechas válido: inicio no puede ser posterior a fin.');reportBranchOptions();if(reportCenterType==='sales')await loadReportSellers();const requestedType=reportCenterType,filterKey=salesReportFilterKey();if(!$('repBranch').value&&!state.reportGlobal)throw new Error('No tienes sucursales autorizadas para este reporte.');const qs=new URLSearchParams({desde:$('repFrom').value,hasta:$('repTo').value});if($('repBranch').value)qs.set('sucursal_id',$('repBranch').value);if($('repSearch').value.trim())qs.set('q',$('repSearch').value.trim());if(reportCenterType==='sales'&&$('repSeller').value)qs.set('usuario_id',$('repSeller').value);qs.set('top',$('repTop').value||'20');qs.set('orden',$('repOrder').value||'unidades');qs.set('dias',$('repExpiryDays').value||'90');$('repStatus').textContent='Generando reporte…';const d=await api('/api/reports/center/'+encodeURIComponent(reportCenterType)+'?'+qs.toString());if(requestedType!==reportCenterType||(['sales','expiry'].includes(requestedType)&&filterKey!==salesReportFilterKey()))return;reportCenterData=d;reportSalesFilterKey=filterKey;renderReportCenter(d);}
  catch(e){$('repStatus').textContent=e.message;reportCenterData=null}
 }
 function renderReportCenter(d){const rows=d.rows||[];$('repStatus').textContent=(d.descripcion||reportMeta[reportCenterType].desc)+' · '+rows.length+' registro(s).';
@@ -2046,7 +2048,7 @@ function reportCenterExportRows(){
 }
 function reportCenterPayload(){
  if(!reportCenterData)throw new Error('Primero pulsa Buscar.');
- if(reportCenterType==='sales'&&reportSalesFilterKey!==salesReportFilterKey())throw new Error('Los filtros cambiaron. Pulsa Buscar antes de exportar.');
+ if(['sales','expiry'].includes(reportCenterType)&&reportSalesFilterKey!==salesReportFilterKey())throw new Error('Los filtros cambiaron. Pulsa Buscar antes de exportar.');
  const headers=[...$('rcHead').querySelectorAll('th')].map(x=>x.innerText.trim()).filter(h=>h!=='Detalle');
  let rows=reportCenterExportRows().map(r=>r.slice(0,headers.length));
  // Si la tabla visual cambia, usar los datos ya cargados como respaldo para no perder la exportación.
@@ -2087,7 +2089,9 @@ let reportDatesBeforeExpiry=null;
 function syncExpiryReportDates(){
   if(reportCenterType!=='expiry')return;
   const mode=$('repExpiryDays').value;
-  if(mode!=='manual'){
+  if(mode==='expired'){
+    $('repFrom').value='';$('repTo').value='';
+  }else if(mode!=='manual'){
     const start=peruISODate(),end=new Date(start+'T12:00:00Z');
     end.setUTCDate(end.getUTCDate()+Number(mode));
     $('repFrom').value=start;$('repTo').value=end.toISOString().slice(0,10);
