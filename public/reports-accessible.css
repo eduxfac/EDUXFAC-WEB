@@ -31,7 +31,13 @@
 #dashboard .edux-sales-curve .curve-dot{border-radius:4px;z-index:1;min-width:12px}
 #dashboard .edux-sales-curve .curve-dot:focus-visible{outline:2px solid #174bd5;outline-offset:0;background:#1689f515}
 #dashboard .edux-sales-curve .curve-plot svg{overflow:visible}
-#dashboard .edux-sales-curve .sales-combo-bar{opacity:.93}
+#dashboard .edux-sales-curve .sales-combo-bar{position:absolute;opacity:1;border-radius:7px 7px 0 0}
+#dashboard .edux-sales-curve .sales-bar-negative{border-radius:0 0 7px 7px}
+#dashboard .edux-sales-curve .sales-bar-amount{position:absolute;transform:translate(-50%,-100%);padding-bottom:5px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;color:#10233f;white-space:nowrap;pointer-events:none}
+#dashboard .edux-sales-curve .sales-amount-negative{transform:translate(-50%,0);padding-top:5px;padding-bottom:0}
+#dashboard .dash-chart-card{overflow-x:auto}
+#dashboard #dashWeekChart.edux-sales-curve{min-width:960px}
+#dashboard #dashMonthlyChart.edux-sales-curve{min-width:800px}
 
 /* Report headings: compact uppercase titles, without decorative descriptions. */
 #reports#reports#reports#reports#reports .report-center-head>div:first-child>.muted,#reports#reports#reports#reports#reports .report-center-tab small{display:none!important}
