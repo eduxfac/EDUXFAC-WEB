@@ -247,6 +247,7 @@ app.get('/api/products', requireAuth, async (req, res) => {
             coalesce((select cd.costo_unitario from compra_detalles cd join compras c on c.id=cd.compra_id where cd.producto_id=p.id and c.sucursal_id=$2 order by c.created_at desc, cd.id desc limit 1),
                      (select l2.costo_unitario from lotes l2 where l2.producto_id=p.id and l2.sucursal_id=$2 and l2.costo_unitario>0 order by l2.fecha_vencimiento desc nulls last, l2.id desc limit 1),0)::numeric(14,4) costo_compra,
             coalesce(sum(l.cantidad_disponible),0)::numeric(14,3) stock,
+            (min(l.fecha_vencimiento) filter (where l.cantidad_disponible>0))::text fecha_vencimiento,
             exists(select 1 from precios_producto pe where pe.producto_id=p.id and pe.vigente_hasta is null and (pe.sucursal_id=$2 or pe.sucursal_id is null) and pe.factor_unidades>1) has_equivalencias
        from productos p
        left join laboratorios lab on lab.id=p.laboratorio_id
