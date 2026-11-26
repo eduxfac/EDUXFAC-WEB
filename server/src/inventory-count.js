@@ -68,7 +68,7 @@ export async function countWorkbook(db, company, branch, {showFinancials=true}={
  wb.creator='EDUXFAC';wb.calcProperties.fullCalcOnLoad=true;
  ws.columns=[['Código interno',22],['Código de barras',24],['Producto',48],['Stock del sistema',20],
   ['Stock físico',20],['Falta',14],['Sobra',14],['Precio falta',20],['Precio sobra',20],
-  ['Costo',20],['Precio venta',20],['Valorizado',22]].map(([header,width])=>({header,width}));
+  ['Costo',20],['Precio venta',20],['Valorizado',22],['Observaciones',48]].map(([header,width])=>({header,width}));
  ws.getRow(1).height=32;
  ws.getRow(1).eachCell((cell,column)=>{
   cell.font={bold:true,color:{argb:'FFFFFFFF'},size:11};
@@ -82,7 +82,10 @@ export async function countWorkbook(db, company, branch, {showFinancials=true}={
   e.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFFF2CC'}};
   e.dataValidation={type:'decimal',operator:'greaterThanOrEqual',formulae:[0],allowBlank:true,
    showErrorMessage:true,errorTitle:'Stock físico',error:'Ingrese una cantidad mayor o igual a cero (hasta 3 decimales).'};
-  e.note='Única columna editable. Vacío = omitir; 0 = sin existencias. Unidades base; hasta 3 decimales.';
+  e.note='Cantidad editable. Vacío = omitir; 0 = sin existencias. Unidades base; hasta 3 decimales.';
+  const observations=r.getCell(13);observations.protection={locked:false};
+  observations.numFmt='@';observations.alignment={wrapText:true,vertical:'top'};
+  observations.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFFF2CC'}};
   const formulas={
    6:'IF(E'+i+'="","",ROUND(MAX(D'+i+'-E'+i+',0),3))',
    7:'IF(E'+i+'="","",ROUND(MAX(E'+i+'-D'+i+',0),3))',
@@ -101,18 +104,30 @@ export async function countWorkbook(db, company, branch, {showFinancials=true}={
  for(const c of [4,5,6,7])ws.getColumn(c).numFmt='0.000';
  for(const c of [8,9,11,12])ws.getColumn(c).numFmt='"S/ " #,##0.00';
  ws.getColumn(10).numFmt='"S/ " #,##0.0000';
- ws.views=[{state:'frozen',xSplit:3,ySplit:1}];ws.autoFilter='A1:L1';
+ const lastDataRow=ws.rowCount;
+ ws.views=[{state:'frozen',xSplit:3,ySplit:1}];ws.autoFilter='A1:M'+lastDataRow;
  if(rows.length){
   ws.addConditionalFormatting({ref:'F2:F'+ws.rowCount,rules:[{type:'cellIs',operator:'greaterThan',formulae:[0],
    style:{fill:{type:'pattern',pattern:'solid',bgColor:{argb:'FFFFE4CC'}},font:{color:{argb:'FF9C5700'}}}}]});
   ws.addConditionalFormatting({ref:'G2:G'+ws.rowCount,rules:[{type:'cellIs',operator:'greaterThan',formulae:[0],
    style:{fill:{type:'pattern',pattern:'solid',bgColor:{argb:'FFDCFCE7'}},font:{color:{argb:'FF166534'}}}}]});
  }
+ if(showFinancials){
+  // Keep A-E empty: the importer reads only those columns and ignores this footer.
+  const total=ws.addRow([]);total.getCell(7).value='TOTAL';total.height=26;
+  for(let column=1;column<=13;column++){
+   const cell=total.getCell(column);cell.protection={locked:true};
+   cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF0B376D'}};
+   cell.font={bold:true,color:{argb:'FFFFFFFF'},size:11};
+   cell.alignment={vertical:'middle'};
+  }
+  for(const column of ['H','I','L'])total.getCell(column).value=rows.length?{formula:'SUM('+column+'2:'+column+lastDataRow+')',result:0}:0;
+ }
  await ws.protect('eduxfac-conteo',{selectLockedCells:true,selectUnlockedCells:true,autoFilter:true});
  const info=wb.addWorksheet('Información');
  const name=(await db.query('select nombre from sucursales where id=$1',[branch])).rows[0].nombre;
  info.addRows([['Formato','EDUXFAC_CONTEO_V1'],['Sucursal ID',branch],['Sucursal',name],['Generado',new Date()],
-  ['Instrucciones','Modifique únicamente E: Stock físico. Vacío = omitir; cero = sin existencias. Cantidades en unidades base, hasta 3 decimales.'],
+  ['Instrucciones','Edite E: Stock físico y la última columna: Observaciones. Solo Stock físico se importa. Vacío = omitir; cero = sin existencias. Cantidades en unidades base, hasta 3 decimales.'],
   ['Validación','Si el stock del sistema cambió, descargue un nuevo conteo. No mezcle sucursales.'],
   ['Faltantes','Se descuentan de los lotes reales más antiguos; después, del stock sin lote o automático heredado, sin saldos negativos.'],
   ['Sobrantes','Se agregan al último lote real de esta sucursal. Si no existe, se registran como stock sin lote, sin número ni vencimiento.'],
@@ -125,10 +140,10 @@ export async function countWorkbook(db, company, branch, {showFinancials=true}={
   ['Costo no verificable','J vacío resaltado: revisar el costo en el sistema. No se inventan costos ni se recuperan automáticamente costos históricos para exportar.'],
   ['Estimación','H e I muestran las diferencias a precio de venta. L estima el stock físico a costo de referencia. La valorización real del ajuste depende de los lotes asignados; el conteo conserva sus reglas vigentes.'],
   ['Precio venta','Precio vigente por unidad en la sucursal; en su defecto, precio general vigente del producto. Si K está vacío, H e I quedan vacíos. No se importan precios del Excel.'],
-  ['Protección','E es la única columna desbloqueada. Aunque se altere J o K, la importación ignora esos valores y utiliza los datos de la base.']]);
+  ['Protección','Solo Stock físico y Observaciones están desbloqueados en las filas de productos. Los totales están protegidos. Observaciones queda en este archivo y no se importa al sistema. Aunque se altere J o K, la importación ignora esos valores.']]);
  info.columns=[{width:25},{width:115}];info.getColumn(2).alignment={wrapText:true,vertical:'top'};
  info.getRows(5,14).forEach(r=>r.height=32);
- if(!showFinancials){ws.spliceColumns(8,5);ws.autoFilter='A1:G1';info.spliceRows(9,info.rowCount-8);info.addRow(['Privacidad','Conteo sin costos ni valores: solo cantidades. Vacío = omitir; cero = cero.']);}
+ if(!showFinancials){ws.spliceColumns(8,5);ws.autoFilter='A1:H'+lastDataRow;info.spliceRows(9,info.rowCount-8);info.addRow(['Privacidad','Conteo sin costos ni valores: cantidades y Observaciones. Solo Stock físico se importa; Observaciones queda en el archivo. Vacío = omitir; cero = cero.']);}
  return Buffer.from(await wb.xlsx.writeBuffer());
 }
 

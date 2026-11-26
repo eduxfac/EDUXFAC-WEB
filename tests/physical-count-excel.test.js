@@ -2,7 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import Exce
 import {randomUUID} from 'node:crypto';import {readFileSync} from 'node:fs';import {mkdir,writeFile} from 'node:fs/promises';
 import {countWorkbook,inventorySummary} from '../server/src/inventory-count.js';
 import {createFixture,ids} from './helpers/initial-inventory-template-fixture.js';
-const columns=['Código interno','Código de barras','Producto','Stock del sistema','Stock físico','Falta','Sobra','Precio falta','Precio sobra','Costo','Precio venta','Valorizado'];
+const columns=['Código interno','Código de barras','Producto','Stock del sistema','Stock físico','Falta','Sobra','Precio falta','Precio sobra','Costo','Precio venta','Valorizado','Observaciones'];
 async function workbook(buffer){const wb=new ExcelJS.Workbook();await wb.xlsx.load(buffer);return wb;}
 function byCode(wb,code){const ws=wb.getWorksheet('Conteo físico');for(let i=2;i<=ws.rowCount;i++)if(ws.getCell('A'+i).value===code)return ws.getRow(i);throw Error('No encontrado '+code);}
 test('Conteo físico: exportación e importación reales en base ficticia',async t=>{
@@ -34,21 +34,34 @@ test('Conteo físico: exportación e importación reales en base ficticia',async
  const snapshot=async()=>{const out={};for(const table of ['productos','producto_sucursal','lotes','precios_producto','compras','compra_detalles','ventas','venta_detalles','movimientos_inventario','ajustes_inventario'])out[table]=(await f.query('select * from '+table+' order by 1')).rows;return out;};
  const original=await snapshot(),buffer=await countWorkbook({query:f.query},ids.empresaA,ids.sucursalA);
  const wb=await workbook(buffer),ws=wb.getWorksheet('Conteo físico');
- await t.test('12 columnas correctas; información y versión original preservadas',()=>{assert.deepEqual(ws.getRow(1).values.slice(1),columns);assert.equal(wb.getWorksheet('Información').getCell('B1').value,'EDUXFAC_CONTEO_V1');assert.equal(wb.getWorksheet('Información').getCell('B2').value,ids.sucursalA);});
+ await t.test('13 columnas correctas; información y versión original preservadas',()=>{assert.deepEqual(ws.getRow(1).values.slice(1),columns);assert.equal(wb.getWorksheet('Información').getCell('B1').value,'EDUXFAC_CONTEO_V1');assert.equal(wb.getWorksheet('Información').getCell('B2').value,ids.sucursalA);});
  await t.test('una fila por producto y ponderación de dos lotes 50×1.57+50×1.65',()=>{const r=byCode(wb,'P-A');assert.equal(r.getCell(4).value,100);assert.equal(r.getCell(10).value,1.61);assert.equal(r.getCell(11).value,2);assert.equal([...ws.getColumn(1).values].filter(v=>v==='P-A').length,1);});
  await t.test('precio de sucursal prioritario, general solo como fallback; nunca precio de otra sucursal',()=>assert.equal(byCode(wb,'COUNT-GENERAL').getCell(11).value,4));
  await t.test('stock cero usa lote del sobrante seleccionado por la cronología vigente',()=>assert.equal(byCode(wb,'COUNT-ZERO').getCell(10).value,3.2));
  await t.test('costo desconocido no se inventa; cero explícito documentado se conserva',()=>{assert.equal(byCode(wb,'COUNT-UNKNOWN').getCell(10).value,null);assert.equal(byCode(wb,'COUNT-NONE').getCell(10).value,null);assert.equal(byCode(wb,'COUNT-FREE').getCell(10).value,0);});
  await t.test('E editable; otras columnas bloqueadas; amarillo y formatos S/ correctos',()=>{const r=byCode(wb,'P-A');assert.equal(r.getCell(5).protection.locked,false);for(const c of [6,7,8,9,12])assert.notEqual(r.getCell(c).protection?.locked,false);assert.equal(r.getCell(5).fill.fgColor.argb,'FFFFF2CC');for(const c of [4,5,6,7])assert.equal(ws.getColumn(c).numFmt,'0.000');for(const c of [8,9,10,11,12])assert.match(ws.getColumn(c).numFmt,/S\//);});
  await t.test('formato condicional diferencial conserva fondos naranja y verde al reabrir XLSX',()=>{assert.equal(ws.conditionalFormattings.length,2);assert.equal(ws.conditionalFormattings[0].rules[0].style.fill.bgColor.argb,'FFFFE4CC');assert.equal(ws.conditionalFormattings[1].rules[0].style.fill.bgColor.argb,'FFDCFCE7');});
- await t.test('cinco fórmulas por fila: referencias correctas, vacío no cuenta como cero',()=>{for(let r=2;r<=ws.rowCount;r++){assert.equal(ws.getCell('F'+r).value.formula,'IF(E'+r+'="","",ROUND(MAX(D'+r+'-E'+r+',0),3))');assert.equal(ws.getCell('G'+r).value.formula,'IF(E'+r+'="","",ROUND(MAX(E'+r+'-D'+r+',0),3))');for(const [column,quantity] of [['H','F'],['I','G']])assert.equal(ws.getCell(column+r).value.formula,'IF(OR(E'+r+'="",NOT(ISNUMBER(K'+r+'))),"",ROUND('+quantity+r+'*K'+r+',2))');assert.equal(ws.getCell('L'+r).value.formula,'IF(OR(E'+r+'="",NOT(ISNUMBER(J'+r+'))),"",ROUND(E'+r+'*J'+r+',2))');}});
- await t.test('exportación SQL totalmente READ-ONLY, resumen de inventario sin cambios',async()=>{assert.deepEqual(await snapshot(),original);const sum=await inventorySummary({query:f.query},ids.empresaA,ids.sucursalA);assert.equal(Number(sum.total),ws.rowCount-1);});
+ await t.test('cinco fórmulas por fila: referencias correctas, vacío no cuenta como cero',()=>{for(let r=2;r<ws.rowCount;r++){assert.equal(ws.getCell('F'+r).value.formula,'IF(E'+r+'="","",ROUND(MAX(D'+r+'-E'+r+',0),3))');assert.equal(ws.getCell('G'+r).value.formula,'IF(E'+r+'="","",ROUND(MAX(E'+r+'-D'+r+',0),3))');for(const [column,quantity] of [['H','F'],['I','G']])assert.equal(ws.getCell(column+r).value.formula,'IF(OR(E'+r+'="",NOT(ISNUMBER(K'+r+'))),"",ROUND('+quantity+r+'*K'+r+',2))');assert.equal(ws.getCell('L'+r).value.formula,'IF(OR(E'+r+'="",NOT(ISNUMBER(J'+r+'))),"",ROUND(E'+r+'*J'+r+',2))');}});
+ await t.test('totales H/I/L protegidos; filtro excluye el pie y observaciones editables',()=>{
+  const last=ws.rowCount-1,total=ws.getRow(ws.rowCount);
+  assert.equal(total.getCell(7).value,'TOTAL');
+  for(const c of ['H','I','L']){assert.equal(ws.getCell(c+ws.rowCount).value.formula,'SUM('+c+'2:'+c+last+')');assert.notEqual(ws.getCell(c+ws.rowCount).protection?.locked,false);}
+  for(const c of [1,2,3,4,5])assert.equal(total.getCell(c).value,null);
+  assert.equal(ws.autoFilter,'A1:M'+last);assert.equal(byCode(wb,'P-A').getCell(13).protection.locked,false);
+  assert.equal(byCode(wb,'P-A').getCell(13).numFmt,'@');
+ });
+ await t.test('conteo sin permisos financieros conserva Observaciones editable sin mostrar importes',async()=>{
+  const limited=await workbook(await countWorkbook({query:f.query},ids.empresaA,ids.sucursalA,{showFinancials:false})),sheet=limited.getWorksheet('Conteo físico');
+  assert.equal(sheet.columnCount,8);assert.equal(sheet.getCell('H1').value,'Observaciones');assert.equal(sheet.getCell('H2').protection.locked,false);
+  assert.equal(sheet.rowCount,ws.rowCount-1);assert.equal(sheet.getCell('E2').protection.locked,false);
+ });
+ await t.test('exportación SQL totalmente READ-ONLY, resumen de inventario sin cambios',async()=>{assert.deepEqual(await snapshot(),original);const sum=await inventorySummary({query:f.query},ids.empresaA,ids.sucursalA);assert.equal(Number(sum.total),ws.rowCount-2);});
  await t.test('aislamiento: hoja A no contiene códigos de B y sucursal ajena devuelve 403',async()=>{assert.ok(!ws.getColumn(1).values.includes('P-B'));const r=await f.request('/api/import/stock-only/template?sucursal_id='+ids.sucursalB,{token:f.tokenA});assert.equal(r.status,403);});
  const asBase64=async(x)=>Buffer.from(await x.xlsx.writeBuffer()).toString('base64');
  const commit=x=>f.request('/api/import/stock-only/commit',{token:f.tokenA,method:'POST',body:{sucursal_id:ids.sucursalA,file_base64:x}});
  await t.test('alterar J/K y fórmulas monetarias no cambia costos ni precios; solo E ajusta',async()=>{
   const x=await workbook(buffer),r=byCode(x,'COUNT-LESS');
-  r.getCell(5).value=95;r.getCell(10).value=999999;r.getCell(11).value={formula:'1+1',result:999999};r.getCell(8).value=999999;r.getCell(12).value=999999;
+  r.getCell(5).value=95;r.getCell(13).value='Caja abierta / revisar';r.getCell(10).value=999999;r.getCell(11).value={formula:'1+1',result:999999};r.getCell(8).value=999999;r.getCell(12).value=999999;
   const beforeLots=(await f.query('select id,costo_unitario from lotes order by id')).rows,beforePrices=(await f.query('select * from precios_producto order by id')).rows;
   const result=await commit(await asBase64(x));assert.equal(result.status,201,JSON.stringify(result.data));
   assert.deepEqual((await f.query('select id,costo_unitario from lotes order by id')).rows,beforeLots);assert.deepEqual((await f.query('select * from precios_producto order by id')).rows,beforePrices);
@@ -80,7 +93,7 @@ test('Conteo físico: 5.000 productos, consultas constantes y todas las fórmula
  const lots=rows.map(r=>({id:'L'+r.id,producto_id:r.id,numero_lote:'REAL',cantidad_disponible:'100',costo_unitario:'2',costo_verificable:true}));
  let calls=0;const db={query:async sql=>{calls++;if(sql.includes('select inventory.*'))return{rows};if(sql.includes('select l.id,l.producto_id'))return{rows:lots};if(sql.includes('select nombre from sucursales'))return{rows:[{nombre:'Sucursal ficticia'}]};throw Error('Consulta no esperada');}};
  const start=performance.now(),wb=await workbook(await countWorkbook(db,'A','S')),ws=wb.getWorksheet('Conteo físico');
- assert.equal(calls,3);assert.equal(ws.rowCount,5001);assert.ok(ws.getCell('L5001').value.formula.includes('E5001*J5001'));console.log('COUNT_EXPORT_5000_MS='+Math.round(performance.now()-start));
+ assert.equal(calls,3);assert.equal(ws.rowCount,5002);assert.ok(ws.getCell('L5001').value.formula.includes('E5001*J5001'));console.log('COUNT_EXPORT_5000_MS='+Math.round(performance.now()-start));
 });
 test('Conteo físico: planificación/importación y resumen conservados salvo el formato de fecha calendario',()=>{
  const old=readFileSync(new URL('../operations/physical-count-excel/inventory-count.before.js',import.meta.url)),now=readFileSync(new URL('../server/src/inventory-count.js',import.meta.url));

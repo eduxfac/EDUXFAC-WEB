@@ -54,7 +54,7 @@ test('Conteo físico Excel Linux: exportación e importación con FORCE RLS del 
  const before=await snapshot();
  async function excel(){const r=await fetch(base+'/api/import/stock-only/template?sucursal_id='+branchA,{headers:{Authorization:'Bearer '+tokenA}});assert.equal(r.status,200);const wb=new ExcelJS.Workbook();await wb.xlsx.load(Buffer.from(await r.arrayBuffer()));return wb;}
  let wb=await excel();const ws=wb.getWorksheet('Conteo físico');
- await t.test('12 columnas y costo ponderado/ precio correctos con rol tenant real',()=>{assert.equal(ws.columnCount,12);assert.equal(ws.rowCount,2);assert.equal(ws.getCell('A2').value,'COUNT-NATIVE');assert.equal(ws.getCell('J2').value,1.61);assert.equal(ws.getCell('K2').value,2);});
+ await t.test('13 columnas y costo ponderado/ precio correctos con rol tenant real',()=>{assert.equal(ws.columnCount,13);assert.equal(ws.rowCount,3);assert.equal(ws.getCell('A2').value,'COUNT-NATIVE');assert.equal(ws.getCell('J2').value,1.61);assert.equal(ws.getCell('K2').value,2);});
  await t.test('exportación no escribe datos ni concilia costos',async()=>assert.deepEqual(await snapshot(),before));
  await t.test('sucursal empresa B y aislamiento RLS impiden exportación ajena',async()=>{assert.equal((await request('/api/import/stock-only/template?sucursal_id='+branchB,{token:tokenA})).status,403);assert.equal((await request('/api/import/stock-only/template?sucursal_id='+branchA,{token:tokenB})).status,403);});
  const commit=async(book)=>request('/api/import/stock-only/commit',{token:tokenA,method:'POST',body:{sucursal_id:branchA,file_base64:Buffer.from(await book.xlsx.writeBuffer()).toString('base64')}});
