@@ -65,6 +65,7 @@ async function countExportRows(db,company,branch){
 export async function countWorkbook(db, company, branch, {showFinancials=true}={}) {
  const rows=await countExportRows(db,company,branch);
  const wb=new ExcelJS.Workbook(),ws=wb.addWorksheet('Conteo físico');
+ const cellBorder=Object.fromEntries(['top','left','bottom','right'].map(edge=>[edge,{style:'thin',color:{argb:'FF808080'}}]));
  wb.creator='EDUXFAC';wb.calcProperties.fullCalcOnLoad=true;
  ws.columns=[['Código interno',22],['Código de barras',24],['Producto',48],['Stock del sistema',20],
   ['Stock físico',20],['Falta',14],['Sobra',14],['Precio falta',20],['Precio sobra',20],
@@ -74,18 +75,24 @@ export async function countWorkbook(db, company, branch, {showFinancials=true}={
   cell.font={bold:true,color:{argb:'FFFFFFFF'},size:11};
   cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:column===5?'FF926000':'FF0B376D'}};
   cell.alignment={vertical:'middle',wrapText:true};
+  cell.border=cellBorder;
  });
  for(const p of rows){
   const r=ws.addRow([p.codigo_interno,p.codigo_barras,p.nombre,Number(p.stock),null,null,null,null,null,
    p.costo_referencia,p.precio==null?null:Number(p.precio),null]),i=r.number;
+  for(let column=1;column<=13;column++){
+   const cell=r.getCell(column);cell.border=cellBorder;
+   cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:i%2===0?'FFFFFFFF':'FFD9D9D9'}};
+  }
+  const inputFill=i%2===0?'FFFFF2CC':'FFFFE3A1';
   const e=r.getCell(5);e.protection={locked:false};
-  e.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFFF2CC'}};
+  e.fill={type:'pattern',pattern:'solid',fgColor:{argb:inputFill}};
   e.dataValidation={type:'decimal',operator:'greaterThanOrEqual',formulae:[0],allowBlank:true,
    showErrorMessage:true,errorTitle:'Stock físico',error:'Ingrese una cantidad mayor o igual a cero (hasta 3 decimales).'};
   e.note='Cantidad editable. Vacío = omitir; 0 = sin existencias. Unidades base; hasta 3 decimales.';
   const observations=r.getCell(13);observations.protection={locked:false};
   observations.numFmt='@';observations.alignment={wrapText:true,vertical:'top'};
-  observations.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFFF2CC'}};
+  observations.fill={type:'pattern',pattern:'solid',fgColor:{argb:inputFill}};
   const formulas={
    6:'IF(E'+i+'="","",ROUND(MAX(D'+i+'-E'+i+',0),3))',
    7:'IF(E'+i+'="","",ROUND(MAX(E'+i+'-D'+i+',0),3))',
@@ -117,6 +124,7 @@ export async function countWorkbook(db, company, branch, {showFinancials=true}={
   const total=ws.addRow([]);total.getCell(7).value='TOTAL';total.height=26;
   for(let column=1;column<=13;column++){
    const cell=total.getCell(column);cell.protection={locked:true};
+   cell.border=cellBorder;
    cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF0B376D'}};
    cell.font={bold:true,color:{argb:'FFFFFFFF'},size:11};
    cell.alignment={vertical:'middle'};
