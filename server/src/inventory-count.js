@@ -86,8 +86,8 @@ export async function countWorkbook(db, company, branch, {showFinancials=true}={
   const formulas={
    6:'IF(E'+i+'="","",ROUND(MAX(D'+i+'-E'+i+',0),3))',
    7:'IF(E'+i+'="","",ROUND(MAX(E'+i+'-D'+i+',0),3))',
-   8:'IF(OR(E'+i+'="",NOT(ISNUMBER(J'+i+'))),"",ROUND(F'+i+'*J'+i+',2))',
-   9:'IF(OR(E'+i+'="",NOT(ISNUMBER(J'+i+'))),"",ROUND(G'+i+'*J'+i+',2))',
+   8:'IF(OR(E'+i+'="",NOT(ISNUMBER(K'+i+'))),"",ROUND(F'+i+'*K'+i+',2))',
+   9:'IF(OR(E'+i+'="",NOT(ISNUMBER(K'+i+'))),"",ROUND(G'+i+'*K'+i+',2))',
    12:'IF(OR(E'+i+'="",NOT(ISNUMBER(J'+i+'))),"",ROUND(E'+i+'*J'+i+',2))'
   };
   for(const [column,formula]of Object.entries(formulas)){
@@ -119,12 +119,12 @@ export async function countWorkbook(db, company, branch, {showFinancials=true}={
   ['Columnas informativas','A–D, J (Costo) y K (Precio venta): datos del sistema, no se importan como costos ni precios.'],
   ['Columnas automáticas','F: Falta; G: Sobra; H: Precio falta; I: Precio sobra; L: Valorizado. Excel recalcula; no digite estas columnas.'],
   ['Falta / Sobra','MAX(Stock sistema - Stock físico, 0) / MAX(Stock físico - Stock sistema, 0). Sin Stock físico, permanecen vacías.'],
-  ['Importes','Precio falta = Falta × Costo; Precio sobra = Sobra × Costo; Valorizado = Stock físico × Costo. Redondeo monetario: 2 decimales.'],
+  ['Importes','Precio falta = Falta × Precio venta (K); Precio sobra = Sobra × Precio venta (K); Valorizado = Stock físico × Costo (J). Redondeo monetario: 2 decimales.'],
   ['Costo con varios lotes','Costo ponderado del stock actual: suma(stock de lote × costo de lote) / stock total. No es promedio simple.'],
-  ['Sin stock positivo','Se informa el costo verificable del lote destino que seleccionaría la regla vigente de sobrantes. Si no existe costo verificable, J e importes quedan vacíos.'],
+  ['Sin stock positivo','Se informa el costo verificable del lote destino que seleccionaría la regla vigente de sobrantes. Si no existe costo verificable, J y Valorizado quedan vacíos. H e I dependen del precio de venta K.'],
   ['Costo no verificable','J vacío resaltado: revisar el costo en el sistema. No se inventan costos ni se recuperan automáticamente costos históricos para exportar.'],
-  ['Estimación','H, I y L son estimaciones con un costo único. La valorización real del ajuste depende de los lotes asignados; el conteo conserva sus reglas vigentes.'],
-  ['Precio venta','Precio vigente por unidad en la sucursal; en su defecto, precio general vigente del producto. K es informativo.'],
+  ['Estimación','H e I muestran las diferencias a precio de venta. L estima el stock físico a costo de referencia. La valorización real del ajuste depende de los lotes asignados; el conteo conserva sus reglas vigentes.'],
+  ['Precio venta','Precio vigente por unidad en la sucursal; en su defecto, precio general vigente del producto. Si K está vacío, H e I quedan vacíos. No se importan precios del Excel.'],
   ['Protección','E es la única columna desbloqueada. Aunque se altere J o K, la importación ignora esos valores y utiliza los datos de la base.']]);
  info.columns=[{width:25},{width:115}];info.getColumn(2).alignment={wrapText:true,vertical:'top'};
  info.getRows(5,14).forEach(r=>r.height=32);
