@@ -5,7 +5,7 @@ const stockQuery = `select p.id,p.codigo_interno,p.codigo_barras,p.nombre,ps.sto
   coalesce(sum(l.cantidad_disponible*l.costo_unitario),0) valor
   from producto_sucursal ps join productos p on p.id=ps.producto_id
   left join lotes l on l.producto_id=p.id and l.sucursal_id=ps.sucursal_id
-  where p.empresa_id=$1 and ps.sucursal_id=$2 and ps.activo
+  where p.tipo_item='PRODUCTO' and p.empresa_id=$1 and ps.sucursal_id=$2 and ps.activo
   group by p.id,ps.stock_minimo`;
 
 export async function inventorySummary(db, company, branch) {
@@ -31,7 +31,7 @@ async function countExportRows(db,company,branch){
  const lots=(await db.query(`select l.id,l.producto_id,l.numero_lote,l.fecha_vencimiento::text fecha_vencimiento,
     l.cantidad_disponible,l.costo_unitario,
     (l.costo_unitario>0 or (l.costo_unitario=0 and (
-      exists(select 1 from compra_detalles cd join compras c on c.id=cd.compra_id
+      exists(select 1 from compra_detalles cd join compras c on c.anulada_at is null and c.id=cd.compra_id
         where cd.id=l.compra_detalle_id and cd.producto_id=l.producto_id
           and c.empresa_id=$1 and c.sucursal_id=$2 and cd.costo_unitario=0)
       or exists(select 1 from movimientos_inventario mi
@@ -40,7 +40,7 @@ async function countExportRows(db,company,branch){
     ))) costo_verificable
    from lotes l join productos p on p.id=l.producto_id
    join producto_sucursal ps on ps.producto_id=p.id and ps.sucursal_id=l.sucursal_id
-   where p.empresa_id=$1 and l.sucursal_id=$2 and ps.activo
+   where p.tipo_item='PRODUCTO' and p.empresa_id=$1 and l.sucursal_id=$2 and ps.activo
    order by l.producto_id,l.id`,[company,branch])).rows;
  const grouped=new Map();for(const lot of lots){if(!grouped.has(lot.producto_id))grouped.set(lot.producto_id,[]);grouped.get(lot.producto_id).push(lot);}
  for(const row of rows){
@@ -182,7 +182,7 @@ async function chronologicalLots(db,productId,branchId,lots,newest=false){
       where mi.lote_id=l.id and mi.producto_id=l.producto_id and mi.sucursal_id=l.sucursal_id
         and mi.cantidad>0 and mi.tipo in ('COMPRA','TRANSFERENCIA_ENTRADA','IMPORTACION_EXCEL')
       union all
-      select c.created_at from compra_detalles cd join compras c on c.id=cd.compra_id
+      select c.created_at from compra_detalles cd join compras c on c.anulada_at is null and c.id=cd.compra_id
       where cd.producto_id=l.producto_id and c.sucursal_id=l.sucursal_id and cd.cantidad>0
         and (cd.id=l.compra_detalle_id or cd.numero_lote=l.numero_lote)
     ) events on true

@@ -21,7 +21,7 @@ export async function inventoryWorkbook(db, companyId, branchId) {
       and pp.vigente_hasta is null and pp.factor_unidades=1 order by pp.sucursal_id nulls last,pp.vigente_desde desc,pp.id desc limit 1) precio
     from producto_sucursal ps join productos p on p.id=ps.producto_id
     left join categorias c on c.id=p.categoria_id left join lotes l on l.producto_id=p.id and l.sucursal_id=ps.sucursal_id
-    where p.empresa_id=$1 and ps.sucursal_id=$2 order by p.nombre,l.fecha_vencimiento nulls last,l.numero_lote`,[companyId,branchId])).rows;
+    where p.tipo_item='PRODUCTO' and p.empresa_id=$1 and ps.sucursal_id=$2 order by p.nombre,l.fecha_vencimiento nulls last,l.numero_lote`,[companyId,branchId])).rows;
   const wb=new ExcelJS.Workbook();const ws=wb.addWorksheet('Inventario real');
   ws.columns=[['Código interno','codigo_interno'],['Código de barras','codigo_barras'],['Producto','nombre'],['Presentación','presentacion'],['Unidad de medida','unidad_medida'],['Categoría','categoria'],['Stock del lote','stock'],['Stock mínimo del producto','stock_minimo'],['Stock máximo del producto','stock_maximo'],['Costo unitario del lote','costo'],['Precio de venta unidad','precio'],['Lote','numero_lote'],['Vencimiento','fecha_vencimiento'],['Valor del stock','valor'],['Activo en sucursal','activo']].map(([header,key])=>({header,key,width:key==='nombre'?45:24}));
   for(const row of rows){for(const k of ['stock','stock_minimo','stock_maximo','costo','precio','valor'])if(row[k]!=null)row[k]=Number(row[k]);row.activo=row.activo?'Sí':'No';ws.addRow(row);}

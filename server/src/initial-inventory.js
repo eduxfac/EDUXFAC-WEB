@@ -1,6 +1,7 @@
 import {productAffectation} from './product-affectation.js';
 import ExcelJS from 'exceljs';
 import {createHash,randomUUID} from 'node:crypto';
+import {catalogScope} from './catalog-scope.js';
 import {linkProduct} from './branch-catalog.js';
 
 export const INITIAL_COLUMNS=[
@@ -22,8 +23,9 @@ const primitive=cell=>{
  return v;
 };
 function number(v,label,decimals){
- const text=clean(v).replace(',','.');
+ const text=typeof v==='number'&&Number.isFinite(v)?v.toLocaleString('en-US',{useGrouping:false,maximumSignificantDigits:21}):clean(v).replace(',','.');
  if(!/^\d+(?:\.\d+)?$/.test(text))fail(label+' obligatorio y numéricamente válido (no negativo).');
+ if(decimals===8&&(text.split('.')[1]||'').replace(/0+$/,'').length>8)fail(label+' admite hasta 8 decimales.');
  const n=Number(text);
  if(!Number.isFinite(n)||n>1e9||Math.abs(n-Number(n.toFixed(decimals)))>1e-8)fail(label+' fuera de rango o con demasiados decimales.');
  return n;
@@ -57,7 +59,7 @@ export async function initialTemplate(){
  ['IMPORTACIÓN INICIAL DE INVENTARIO — EDUXFAC'],
  ['Complete la hoja Inventario inicial; no copie el ejemplo si no corresponde a su inventario.'],
  ['Obligatorios: Código interno, Producto, Unidad de medida, Stock del lote, Stock mínimo, Precio de compra y Precio de venta.'],
- ['Stock mínimo acepta 0. Precios no negativos: compra hasta 4 decimales, venta hasta 2; stock hasta 3.'],
+ ['Stock mínimo acepta 0. Precios no negativos: compra hasta 8 decimales, venta hasta 2; stock hasta 3.'],
  ['Una fila por lote. Repita código y datos maestros idénticos; cada lote puede tener costo y vencimiento distintos.'],
  ['Código interno y código de barras son Texto: conserve ceros iniciales. No use fórmulas ni notación científica.'],
  ['Lote y vencimiento vacíos se conservan vacíos. Fechas: dd/mm/aaaa o aaaa-mm-dd.'],
@@ -91,7 +93,7 @@ export async function parseInitialWorkbook(base64){
   for(const [field,label,required,max]of INITIAL_COLUMNS){
    try{
     const v=map[field]?primitive(excel.getCell(map[field])):null;
-    if(['stock','stock_minimo','costo','precio'].includes(field))item[field]=number(v,label,field==='costo'?4:field==='precio'?2:3);
+    if(['stock','stock_minimo','costo','precio'].includes(field))item[field]=number(v,label,field==='costo'?8:field==='precio'?2:3);
     else if(field==='vencimiento')item[field]=initialDate(v,wb.properties.date1904);
     else if(field==='tipo_afectacion_igv'){item[field]=productAffectation(v==null||clean(v)===''?null:clean(v));if(item[field]===null)item.warnings.push('Afectación IGV no informada: existente conserva su valor; producto nuevo queda pendiente y no podrá emitir CPE.');}
     else{
@@ -103,6 +105,7 @@ export async function parseInitialWorkbook(base64){
     }
    }catch(e){item.errors.push(e.message);}
   }
+  if(item.vencimiento&&!item.lote)item.errors.push('Vencimiento informado sin número de lote. Complete Lote con el número real del producto; si la fecha no corresponde, corríjala en el Excel.');
   if(item.stock>0&&item.costo===0)item.warnings.push('Costo explícito 0: este lote no aporta valor al inventario.');
   rows.push(item);
   if(item.codigo_interno){
@@ -136,7 +139,8 @@ export async function parseInitialWorkbook(base64){
 }
 const masterFields=['nombre','unidad_medida','codigo_barras','principio_activo','concentracion','presentacion','categoria','laboratorio'];
 export async function validateInitialDatabase(db,user,branch,parsed){
- const records=(await db.query('select p.*,c.nombre categoria,l.nombre laboratorio from productos p left join categorias c on c.id=p.categoria_id left join laboratorios l on l.id=p.laboratorio_id where p.empresa_id=$1',[user.empresa_id])).rows;
+ const scope=await catalogScope(db,user.empresa_id,branch);parsed.catalogo_sucursal_id=scope;
+ const records=(await db.query("select p.*,c.nombre categoria,l.nombre laboratorio from productos p left join categorias c on c.id=p.categoria_id left join laboratorios l on l.id=p.laboratorio_id where p.tipo_item='PRODUCTO' and p.empresa_id=$1 and p.catalogo_sucursal_id is not distinct from $2::uuid",[user.empresa_id,scope])).rows;
  const codes=new Map(records.map(p=>[p.codigo_interno,p])),names=new Map(records.map(p=>[same(p.nombre),p])),bars=new Map(records.filter(p=>p.codigo_barras).map(p=>[p.codigo_barras,p]));
  const used=new Set((await db.query('select distinct p.id from productos p where p.empresa_id=$1 and (exists(select 1 from lotes l where l.producto_id=p.id and l.sucursal_id=$2) or exists(select 1 from movimientos_inventario m where m.producto_id=p.id and m.sucursal_id=$2))',[user.empresa_id,branch])).rows.map(p=>p.id));
  const prices=new Map((await db.query('select distinct on (pp.producto_id) pp.producto_id,pp.precio_venta from precios_producto pp join productos p on p.id=pp.producto_id where p.empresa_id=$1 and (pp.sucursal_id=$2 or pp.sucursal_id is null) and pp.vigente_hasta is null and pp.factor_unidades=1 order by pp.producto_id,(pp.sucursal_id is not null) desc,pp.vigente_desde desc,pp.id desc',[user.empresa_id,branch])).rows.map(p=>[p.producto_id,Number(p.precio_venta)]));
@@ -159,8 +163,9 @@ export async function validateInitialDatabase(db,user,branch,parsed){
  return parsed;
 }
 export function initialSummary(parsed){
- let units=0n,value=0n;for(const r of parsed.rows){if(Number.isFinite(r.stock))units+=BigInt(Math.round(r.stock*1000));if(Number.isFinite(r.stock)&&Number.isFinite(r.costo))value+=BigInt(Math.round(r.stock*1000))*BigInt(Math.round(r.costo*10000));}
- const cents=(value+50000n)/100000n;if(cents>BigInt(Number.MAX_SAFE_INTEGER))fail('Valor total del archivo fuera de rango seguro. Divida la importación.');
+ const scaled=(n,places)=>BigInt(n.toFixed(places).replace('.',''));
+ let units=0n,value=0n;for(const r of parsed.rows){if(Number.isFinite(r.stock))units+=scaled(r.stock,3);if(Number.isFinite(r.stock)&&Number.isFinite(r.costo))value+=scaled(r.stock,3)*scaled(r.costo,8);}
+ const cents=(value+500000000n)/1000000000n;if(cents>BigInt(Number.MAX_SAFE_INTEGER))fail('Valor total del archivo fuera de rango seguro. Divida la importación.');
  return{filas:parsed.rows.length,productos:parsed.groups.size,nuevos:[...parsed.groups.values()].filter(g=>!g.existing).length,actualizar:[...parsed.groups.values()].filter(g=>g.existing).length,
  errores:parsed.rows.filter(r=>r.errors.length).length,lotes:[...parsed.groups.values()].reduce((n,g)=>n+g.lots.size,0),
  stock_total:Number(units)/1000,valor_total:Number(cents)/100,
@@ -180,7 +185,7 @@ export async function applyInitialInventory(db,user,branch,parsed,{catalog,audit
   const f=g.first;let p=g.existing;
   if(!p){
    const category=await catalog(db,'categorias',user.empresa_id,f.categoria),lab=await catalog(db,'laboratorios',user.empresa_id,f.laboratorio);
-   p=(await db.query('insert into productos(empresa_id,codigo_interno,codigo_barras,nombre,principio_activo,concentracion,presentacion,unidad_medida,categoria_id,laboratorio_id,stock_minimo,stock_maximo,requiere_lote,tipo_afectacion_igv) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,0,$12,$13) returning id',[user.empresa_id,code,f.codigo_barras||null,f.nombre,f.principio_activo||null,f.concentracion||null,f.presentacion||null,f.unidad_medida,category,lab,f.stock_minimo,[...g.lots.values()].some(r=>r.lote||r.vencimiento),f.tipo_afectacion_igv])).rows[0];created++;
+   p=(await db.query('insert into productos(empresa_id,codigo_interno,codigo_barras,nombre,principio_activo,concentracion,presentacion,unidad_medida,categoria_id,laboratorio_id,stock_minimo,stock_maximo,requiere_lote,tipo_afectacion_igv,catalogo_sucursal_id) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,0,$12,$13,$14) returning id',[user.empresa_id,code,f.codigo_barras||null,f.nombre,f.principio_activo||null,f.concentracion||null,f.presentacion||null,f.unidad_medida,category,lab,f.stock_minimo,[...g.lots.values()].some(r=>r.lote||r.vencimiento),f.tipo_afectacion_igv,parsed.catalogo_sucursal_id])).rows[0];created++;
   }else existing++;
   if(!g.link)await linkProduct(db,p.id,branch,{stock_minimo:f.stock_minimo});
   if(!g.hasPrice)await db.query("insert into precios_producto(producto_id,sucursal_id,tipo,factor_unidades,precio_venta) values($1,$2,'unidad',1,$3)",[p.id,branch,f.precio]);

@@ -5,14 +5,14 @@ export const lowStockCTE=`with balances as (
  from producto_sucursal ps join productos p on p.id=ps.producto_id
  join sucursales s on s.id=ps.sucursal_id and s.empresa_id=$1
  left join lotes l on l.producto_id=p.id and l.sucursal_id=ps.sucursal_id
- where p.empresa_id=$1 and ps.sucursal_id=$2 and ps.activo=true
+ where p.tipo_item='PRODUCTO' and p.empresa_id=$1 and ps.sucursal_id=$2 and ps.activo=true
  group by p.id,ps.stock_minimo,s.nombre
 ), low_stock as (select * from balances where stock<=stock_minimo)`;
 export function lowStockCount(db,company,branch){return db.query(lowStockCTE+' select count(*)::int cantidad from low_stock',[company,branch]);}
 const search=`($3::text='' or nombre ilike $3 or codigo_interno ilike $3)`;
 const details=`select r.*,lc.costo_unitario ultimo_costo,lc.fecha ultima_compra,lc.moneda costo_moneda,lc.proveedor from selected r
  left join lateral (
- select cd.costo_unitario,c.fecha,c.moneda,pr.razon_social proveedor from compra_detalles cd join compras c on c.id=cd.compra_id
+ select cd.costo_unitario,c.fecha,c.moneda,pr.razon_social proveedor from compra_detalles cd join compras c on c.anulada_at is null and c.id=cd.compra_id
  left join proveedores pr on pr.id=c.proveedor_id and pr.empresa_id=$1
  where cd.producto_id=r.id and c.empresa_id=$1 and c.sucursal_id=$2 and cd.cantidad>0
  order by c.fecha desc,c.created_at desc,c.id desc,cd.id desc limit 1
@@ -55,7 +55,7 @@ export async function generateRequirement(db,company,branch,items){
 export async function requirementWorkbook(document){
  const wb=new ExcelJS.Workbook(),ws=wb.addWorksheet('Requerimiento');wb.creator='EDUXFAC';
  ws.columns=[['Código',22],['Producto',45],['Stock actual',18],['Stock mínimo',18],['Cantidad a pedir',20],['Último costo',20],['Proveedor',34],['Sucursal',25]].map(([header,width])=>({header,width}));
- for(const p of document.items){const row=ws.addRow([p.codigo_interno,p.nombre,Number(p.stock),Number(p.stock_minimo),p.cantidad,p.ultimo_costo==null?null:Number(p.ultimo_costo),p.proveedor||'',p.sucursal]);row.getCell(6).numFmt=(p.costo_moneda==='PEN'?'"S/ " ':p.costo_moneda==='USD'?'"US$ " ':/^[A-Z]{3}$/.test(p.costo_moneda||'')?'"'+p.costo_moneda+' " ':'')+'#,##0.0000';}
+ for(const p of document.items){const row=ws.addRow([p.codigo_interno,p.nombre,Number(p.stock),Number(p.stock_minimo),p.cantidad,p.ultimo_costo==null?null:Number(p.ultimo_costo),p.proveedor||'',p.sucursal]);row.getCell(6).numFmt=(p.costo_moneda==='PEN'?'"S/ " ':p.costo_moneda==='USD'?'"US$ " ':/^[A-Z]{3}$/.test(p.costo_moneda||'')?'"'+p.costo_moneda+' " ':'')+'#,##0.00000000';}
  ws.getColumn(1).numFmt='@';for(const c of [3,4,5])ws.getColumn(c).numFmt='0.000';
  ws.getRow(1).font={bold:true,color:{argb:'FFFFFFFF'}};ws.getRow(1).fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF0B376D'}};ws.views=[{state:'frozen',ySplit:1}];ws.autoFilter='A1:H1';
  const info=wb.addWorksheet('Información');info.addRows([['Empresa',document.empresa],['Sucursal',document.sucursal],['Generado',document.fecha],['Uso','Requerimiento informativo. No modifica stock ni crea una compra.'],['Cantidad','Elegida manualmente por el usuario; sin sugerencias automáticas.'],['Costo/proveedor','Costo y proveedor de la misma última compra real, de esta empresa y sucursal.'],['Moneda','Se conserva moneda de compra; no se realiza conversión.']]);info.getColumn(1).width=22;info.getColumn(2).width=100;info.getColumn(2).alignment={wrapText:true};
@@ -63,7 +63,7 @@ export async function requirementWorkbook(document){
 }
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export function requirementPrint(document){
- const money=p=>p.ultimo_costo==null?'':(p.costo_moneda==='PEN'?'S/ ':p.costo_moneda==='USD'?'US$ ':p.costo_moneda?p.costo_moneda+' ':'')+Number(p.ultimo_costo).toFixed(4);
+ const money=p=>p.ultimo_costo==null?'':(p.costo_moneda==='PEN'?'S/ ':p.costo_moneda==='USD'?'US$ ':p.costo_moneda?p.costo_moneda+' ':'')+Number(p.ultimo_costo).toFixed(8);
  return `<!doctype html><html lang="es"><meta charset="utf-8"><title>Requerimiento de compra</title><style>body{font:14px Arial,sans-serif;color:#123;margin:24px}h1{font-size:23px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #ccd;padding:8px;text-align:left}th{background:#edf3fc}thead{display:table-header-group}tr{break-inside:avoid}@page{size:A4 landscape;margin:12mm}</style><h1>Requerimiento de compra</h1><p><b>${esc(document.empresa)}</b> · Sucursal: ${esc(document.sucursal)} · Fecha: ${esc(new Date(document.fecha).toLocaleString('es-PE',{timeZone:'America/Lima'}))}</p><p>Documento informativo. Cantidades elegidas manualmente; no registra una compra.</p><table><thead><tr>${['Código','Producto','Stock actual','Stock mínimo','Cantidad a pedir','Último costo','Proveedor','Sucursal'].map(x=>'<th>'+x+'</th>').join('')}</tr></thead><tbody>${document.items.map(p=>'<tr>'+[p.codigo_interno,p.nombre,p.stock,p.stock_minimo,p.cantidad,money(p),p.proveedor||'',p.sucursal].map(v=>'<td>'+esc(v)+'</td>').join('')+'</tr>').join('')}</tbody></table><p>${document.items.length} producto(s) solicitados.</p></html>`;
 }
 export function registerPurchaseRequirements(app,{db,auth,branchAccess}){

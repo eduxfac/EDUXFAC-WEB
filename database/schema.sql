@@ -64,7 +64,7 @@ CREATE TABLE compras (
 );
 CREATE TABLE compra_detalles (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), compra_id uuid NOT NULL REFERENCES compras(id), producto_id uuid NOT NULL REFERENCES productos(id),
-  cantidad numeric(14,3) NOT NULL CHECK(cantidad>0), costo_unitario numeric(14,4) NOT NULL CHECK(costo_unitario>=0),
+  cantidad numeric(14,3) NOT NULL CHECK(cantidad>0), costo_unitario numeric(18,8) NOT NULL CHECK(costo_unitario>=0),
   numero_lote varchar(80), fecha_vencimiento date, precio_venta numeric(14,2), igv_pct numeric(5,2) DEFAULT 18, total numeric(14,2) NOT NULL
 );
 CREATE TABLE lotes (
@@ -173,7 +173,7 @@ CREATE TABLE IF NOT EXISTS orden_compra_detalles (
   orden_compra_id uuid NOT NULL REFERENCES ordenes_compra(id) ON DELETE CASCADE,
   producto_id uuid NOT NULL REFERENCES productos(id),
   cantidad numeric(14,3) NOT NULL CHECK(cantidad>0),
-  costo_referencia numeric(14,4) NOT NULL DEFAULT 0,
+  costo_referencia numeric(18,8) NOT NULL DEFAULT 0,
   total_estimado numeric(14,2) NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_oc_empresa_fecha ON ordenes_compra(empresa_id,fecha DESC);
@@ -252,7 +252,7 @@ CREATE TABLE IF NOT EXISTS transferencia_detalles (
   lote_origen_id uuid REFERENCES lotes(id),
   lote_destino_id uuid REFERENCES lotes(id),
   cantidad numeric(14,3) NOT NULL CHECK(cantidad>0),
-  costo_unitario numeric(14,4) NOT NULL DEFAULT 0
+  costo_unitario numeric(18,8) NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_transferencias_fecha ON transferencias(empresa_id,created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_solicitudes_estado ON solicitudes_internas(empresa_id,estado,created_at DESC);

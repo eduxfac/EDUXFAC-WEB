@@ -1,0 +1,7 @@
+.user-branch-list{display:grid;gap:8px;max-height:300px;overflow:auto}
+.user-branch-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(150px,190px);gap:10px;align-items:center;border:1px solid #dce5f0;border-radius:10px;padding:10px;background:#fff}
+.user-branch-row label{display:flex;align-items:center;gap:9px;min-width:0;font-weight:600}
+.user-branch-row label span{overflow-wrap:anywhere}
+.user-branch-row input{width:18px;height:18px;flex-shrink:0;accent-color:#0879ff}
+.user-branch-row select{min-width:0;margin:0}
+@media(max-width:480px){.user-branch-row{grid-template-columns:1fr}}

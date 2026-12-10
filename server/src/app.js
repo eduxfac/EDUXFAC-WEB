@@ -1,7 +1,14 @@
+import {salesDocumentFilter} from './sales-document-filter.js';
+import {detailedItem,insertDetailedItem,saleConceptJoin} from './detailed-items.js';
+import {registerPurchaseCancellation} from './purchase-cancellation.js';
+import {registerServices,saleServices,insertServiceDetail} from './services.js';
+import {canConsolidateReports,resolveReportScope} from './report-scope.js';
+import {registerCheckoutStatus} from './checkout-status.js';
+import {catalogScope,independentTransferProduct,assertIndependentRequestItems} from './catalog-scope.js';
 import {subscriptionNotice} from './subscription-policy.js';
 import {frontendPaths} from './frontend-routes.js';
 import {inventoryReportPage,registerInventoryReportExports} from './inventory-report.js';
-import {salesProductReport} from './sales-product-report.js';
+import {salesProductReport,salesItemType} from './sales-product-report.js';
 import {salesProductsExport} from './sales-products-export.js';
 import {registerWebDailyCash,requireWebDailyCash} from './cash-daily.js';
 import {guardFinancial} from './financial-access.js';
@@ -21,7 +28,8 @@ import { backupMaintenance } from './backup-maintenance.js';
 import cors from 'cors';
 import bcrypt from 'bcryptjs';
 import 'dotenv/config';
-import { pool, tx,rlsEnabled,runWithUserContext,verifyGlobalRoleProfiles } from './db.js';
+import { pool, tx,rlsEnabled,runWithUserContext,verifyGlobalRoleProfiles,runSearchRead } from './db.js';
+import {usesSearchReadScope,searchReadResponse} from './search-read-response.js';
 import { requireAuth, requirePasswordChange, signUser } from './auth.js';
 import {changeInitialPassword} from './password-change.js';
 import path from 'node:path';
@@ -34,6 +42,7 @@ import { readReportDocument } from './report-document.js';
 import { linkProduct, inventoryWorkbook } from './branch-catalog.js';
 import { registerInitialInventory } from './initial-inventory.js';
 import { inventorySummary, countWorkbook, countPlan } from './inventory-count.js';
+import {previewStockCount} from './stock-count-preview.js';
 import { registerPurchaseRequirements,lowStockCount } from './purchase-requirement.js';
 import { applyPositiveStockEntry } from './inventory-entry.js';
 import { adminServiceApi } from './admin-service-api.js';
@@ -84,7 +93,7 @@ async function ensureBranchAccess(db, user, branchId) {
 }
 
 
-const PERMISSION_MODULES=['dashboard','sales','productsAdmin','inventory','purchases','suppliers','customers','cash','alerts','replenishment','transfers','reports','usersAdmin','settings','financialCost','financialProfit'];
+const PERMISSION_MODULES=['dashboard','sales','productsAdmin','services','inventory','purchases','suppliers','customers','cash','alerts','replenishment','transfers','reports','usersAdmin','settings','financialCost','financialProfit'];
 async function ensureUserPermissions(db){
   if(runtimeSchemaReady) return;
   await db.query(`create table if not exists usuario_permisos(
@@ -123,14 +132,7 @@ async function effectivePermissions(db,user){
   return out;
 }
 
-async function canReportGlobally(db,user) {
-  const q=await db.query(`select
-    exists(select 1 from usuario_sucursal us join sucursales s on s.id=us.sucursal_id join roles r on r.id=us.rol_id
-      where us.usuario_id=$1 and s.empresa_id=$2 and s.activo=true and r.nombre='Administrador')
-    and not exists(select 1 from sucursales s where s.empresa_id=$2 and s.activo=true
-      and not exists(select 1 from usuario_sucursal us where us.usuario_id=$1 and us.sucursal_id=s.id)) as allowed`,[user.sub,user.empresa_id]);
-  return q.rows[0]?.allowed===true;
-}
+const canReportGlobally=canConsolidateReports;
 
 async function writeAudit(db, user, action, entity, entityId=null, detail={}) {
   await db.query(
@@ -146,14 +148,14 @@ app.use(async (req, res, next) => {
   if (!req.path.startsWith('/api/') || ['/api/health', '/api/auth/login', '/api/setup/status', '/api/setup/complete'].includes(req.path)) return next();
   await requireAuth(req, res, async error => {
     if (error) return next(error);
-    try {
-      req.user.readOnlyBranchAccess = req.method==='GET';
+    req.user.readOnlyBranchAccess = req.method==='GET';
+    const authorize=async()=>{try {
       for(const values of [req.query,req.body])if(values&&typeof values==='object'&&Object.hasOwn(values,'empresa_id')&&String(values.empresa_id).toLowerCase()!==req.user.empresa_id.toLowerCase())return res.status(403).json({error:'Empresa distinta de la sesión.',code:'TENANT_MISMATCH'});
       if (req.path === '/api/bootstrap') return next();
       if(req.method==='GET'&&req.path==='/api/auth/permissions')return res.json({permissions:await effectivePermissions(pool,req.user)});
       if(req.path.startsWith('/api/export/')){const supplied=req.body?.sucursal_id??req.query.sucursal_id;if(supplied)await ensureBranchAccess(pool,req.user,supplied);}
-      const rule = routePermission(req.method, req.path, req.body);
       const permissions = await effectivePermissions(pool, req.user);
+      const rule = routePermission(req.method, req.path, req.body, permissions);
       if (!rule || !permissions[rule[0]]?.ver || !permissions[rule[0]]?.[rule[1]]) {
         return res.status(403).json({ error: 'No tienes permiso para esta operación.' });
       }
@@ -167,16 +169,22 @@ app.use(async (req, res, next) => {
         if (branch) await ensureBranchAccess(pool,req.user,branch);
         else if (!/^\/api\/reports\/(cancellations|purchases)\/[^/]+\/detail$/.test(req.path) && !(await canReportGlobally(pool,req.user))) return res.status(403).json({error:'Selecciona una sucursal autorizada. No tienes acceso a reportes de toda la empresa.'});
       }
+      if(req.path.startsWith('/api/reports/center/')||req.path==='/api/reports/sales-options'||req.path.startsWith('/api/export/')&&req.body?.report_scope===true){
+        req.reportScope=await resolveReportScope(pool,req.user,req.path.startsWith('/api/export/')?req.body:req.query,{branchAccess:ensureBranchAccess});
+      }
       if(!(await guardFinancial(pool,req,res)))return;
       return next();
     } catch (e) {
-      if(e.status===403) return res.status(403).json({error:e.message});
+      if(e.status===403||e.status===400) return res.status(e.status).json({error:e.message,code:e.code});
       return next(e);
-    }
+    }};
+    return usesSearchReadScope(req)?searchReadResponse(req,res,authorize,runSearchRead):authorize();
   });
 });
 
 registerSunat(app,{requireAuth,ensureBranchAccess,isAdminUser});
+registerPurchaseCancellation(app,{auth:requireAuth,tx,branchAccess:ensureBranchAccess,audit:writeAudit});
+registerServices(app,{auth:requireAuth,pool,tx,branchAccess:ensureBranchAccess,audit:writeAudit});
 
 app.get('/api/health', async (_req, res) => {
   try {
@@ -227,10 +235,11 @@ app.get('/api/bootstrap', requireAuth, async (req, res) => {
   const uq=await pool.query(`select id,empresa_id,nombre,usuario from usuarios where id=$1 and empresa_id=$2`,[req.user.sub,req.user.empresa_id]);
   const permissions=await effectivePermissions(pool,req.user);
   const reportBranches=await pool.query(`select s.id,s.codigo,s.nombre,s.activo from sucursales s join usuario_sucursal us on us.sucursal_id=s.id where s.empresa_id=$1 and us.usuario_id=$2 order by s.nombre`,[req.user.empresa_id,req.user.sub]);
-  res.json({ branches: branches.rows, report_branches:reportBranches.rows, user: uq.rows[0]||null, permissions, subscription_notice:subscriptionNotice(await getCompanyAccess(pool,req.user.empresa_id)), report_global: await canReportGlobally(pool,req.user) });
+  const catalog=(await pool.query('select catalogo_por_sucursal from empresas where id=$1',[req.user.empresa_id])).rows[0];
+  res.json({ branches: branches.rows, report_branches:reportBranches.rows, user: uq.rows[0]||null, permissions, subscription_notice:subscriptionNotice(await getCompanyAccess(pool,req.user.empresa_id)), report_global: await canReportGlobally(pool,req.user),catalogo_por_sucursal:catalog?.catalogo_por_sucursal===true });
 });
 
-app.get('/api/products', requireAuth, async (req, res) => {
+app.get(['/api/products','/api/purchases/products'], requireAuth, async (req, res) => {
   const branch = req.query.sucursal_id;
   if (!branch) return res.status(400).json({ error: 'sucursal_id es obligatorio.' });
   const q = String(req.query.q || '').trim();
@@ -241,27 +250,33 @@ app.get('/api/products', requireAuth, async (req, res) => {
   const limit = Math.max(20, Math.min(Number.isFinite(requestedLimit) ? requestedLimit : 60, searchActiveIngredient ? 100 : 5000));
   try { await ensureBranchAccess(pool, req.user, branch); } catch (error) { return res.status(error.status||400).json({error:error.message}); }
   const { rows } = await pool.query(
-    `select p.id,p.codigo_interno,p.codigo_anterior,p.codigo_barras,p.nombre,coalesce((select ps.stock_minimo from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2),p.stock_minimo) stock_minimo,p.presentacion,p.unidad_medida,
-            lab.nombre laboratorio,
-            coalesce((select pp.precio_venta from precios_producto pp where pp.producto_id=p.id and (pp.sucursal_id=$2 or pp.sucursal_id is null) and pp.vigente_hasta is null and pp.factor_unidades=1 order by pp.sucursal_id nulls last,pp.vigente_desde desc,pp.id desc limit 1),0)::numeric(14,2) precio,
-            coalesce((select cd.costo_unitario from compra_detalles cd join compras c on c.id=cd.compra_id where cd.producto_id=p.id and c.sucursal_id=$2 order by c.created_at desc, cd.id desc limit 1),
-                     (select l2.costo_unitario from lotes l2 where l2.producto_id=p.id and l2.sucursal_id=$2 and l2.costo_unitario>0 order by l2.fecha_vencimiento desc nulls last, l2.id desc limit 1),0)::numeric(14,4) costo_compra,
-            coalesce(sum(l.cantidad_disponible),0)::numeric(14,3) stock,
-            (min(l.fecha_vencimiento) filter (where l.cantidad_disponible>0))::text fecha_vencimiento,
-            exists(select 1 from precios_producto pe where pe.producto_id=p.id and pe.vigente_hasta is null and (pe.sucursal_id=$2 or pe.sucursal_id is null) and pe.factor_unidades>1) has_equivalencias
-       from productos p
-       left join laboratorios lab on lab.id=p.laboratorio_id
-       left join lotes l on l.producto_id=p.id and l.sucursal_id=$2
-      where ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.empresa_id=$1 and ($2::uuid is not null or p.activo=true)
-        and ($3='' or p.nombre ilike '%'||$3||'%' or p.codigo_interno ilike '%'||$3||'%' or coalesce(p.codigo_anterior,'') ilike '%'||$3||'%' or coalesce(p.codigo_barras,'') ilike '%'||$3||'%' or ($5::boolean and translate(coalesce(p.principio_activo,''),'ÁÉÍÓÚÜÑ','áéíóúüñ') ilike '%'||translate($3::text,'ÁÉÍÓÚÜÑ','áéíóúüñ')||'%'))
-      group by p.id,lab.nombre
-      order by
-        case when lower(coalesce(p.codigo_barras,''))=lower($3) or lower(coalesce(p.codigo_interno,''))=lower($3) or lower(coalesce(p.codigo_anterior,''))=lower($3) then 0
+    `with matching_products as materialized (
+      select p.*, case when lower(coalesce(p.codigo_barras,''))=lower($3) or lower(coalesce(p.codigo_interno,''))=lower($3) or lower(coalesce(p.codigo_anterior,''))=lower($3) then 0
              when lower(p.nombre)=lower($3) then 1
              when p.nombre ilike $3||'%' then 2
-             else 3 end,
-        p.nombre,p.id
-      limit $4 offset $6`, [req.user.empresa_id, branch, q, limit, searchActiveIngredient, offset]
+             else 3 end search_priority
+        from productos p
+      where p.tipo_item='PRODUCTO' and ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.empresa_id=$1 and ($2::uuid is not null or p.activo=true)
+        and ($3='' or p.nombre ilike '%'||$3||'%' or p.codigo_interno ilike '%'||$3||'%' or coalesce(p.codigo_anterior,'') ilike '%'||$3||'%' or coalesce(p.codigo_barras,'') ilike '%'||$3||'%' or ($5::boolean and translate(coalesce(p.principio_activo,''),'ÁÉÍÓÚÜÑ','áéíóúüñ') ilike '%'||translate($3::text,'ÁÉÍÓÚÜÑ','áéíóúüñ')||'%'))
+      order by search_priority,p.nombre,p.id
+      limit $4 offset $6
+    )
+    select p.id,p.codigo_interno,p.codigo_anterior,p.codigo_barras,p.nombre,coalesce((select ps.stock_minimo from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2),p.stock_minimo) stock_minimo,p.presentacion,p.unidad_medida,
+            lab.nombre laboratorio,
+            coalesce((select pp.precio_venta from precios_producto pp where pp.producto_id=p.id and (pp.sucursal_id=$2 or pp.sucursal_id is null) and pp.vigente_hasta is null and pp.factor_unidades=1 order by pp.sucursal_id nulls last,pp.vigente_desde desc,pp.id desc limit 1),0)::numeric(14,2) precio,
+            coalesce((select cd.costo_unitario from compra_detalles cd join compras c on c.anulada_at is null and c.id=cd.compra_id where cd.producto_id=p.id and c.sucursal_id=$2 order by c.created_at desc, cd.id desc limit 1),
+                     (select l2.costo_unitario from lotes l2 where l2.producto_id=p.id and l2.sucursal_id=$2 and l2.costo_unitario>0 order by l2.fecha_vencimiento desc nulls last, l2.id desc limit 1),0)::numeric(18,8) costo_compra,
+            coalesce(l.stock,0)::numeric(14,3) stock,
+            l.fecha_vencimiento fecha_vencimiento,
+            exists(select 1 from precios_producto pe where pe.producto_id=p.id and pe.vigente_hasta is null and (pe.sucursal_id=$2 or pe.sucursal_id is null) and pe.factor_unidades>1) has_equivalencias
+       from matching_products p
+       left join laboratorios lab on lab.id=p.laboratorio_id
+       left join lateral (
+         select sum(lot.cantidad_disponible) stock,
+                (min(lot.fecha_vencimiento) filter (where lot.cantidad_disponible>0))::text fecha_vencimiento
+           from lotes lot where lot.producto_id=p.id and lot.sucursal_id=$2
+       ) l on true
+      order by p.search_priority,p.nombre,p.id`, [req.user.empresa_id, branch, q, limit, searchActiveIngredient, offset]
   );
   res.json(rows.map(p=>({...p,ganancia_porcentaje:Number(p.costo_compra)>0?(Number(p.precio)-Number(p.costo_compra))/Number(p.costo_compra)*100:null})));
 });
@@ -270,6 +285,7 @@ app.get('/api/products/:id/presentations', requireAuth, async (req,res)=>{
   try{
     const branch=req.query.sucursal_id; if(!branch) throw new Error('sucursal_id es obligatorio.');
     await ensureBranchAccess(pool,req.user,branch);
+    await ensureCompanyProduct(pool,req.user,req.params.id,branch);
     const own=await pool.query(`select id,nombre,unidad_medida from productos where id=$1 and empresa_id=$2 and activo=true`,[req.params.id,req.user.empresa_id]);
     if(!own.rows[0]) throw new Error('Producto no encontrado.');
     const {rows}=await pool.query(`select distinct on (lower(tipo),factor_unidades) id,tipo,factor_unidades,precio_venta
@@ -330,8 +346,10 @@ app.get('/api/purchases/history', requireAuth, async (req, res) => {
 
     client=await pool.connect();
     await client.query('begin isolation level repeatable read read only');
-    const params=[req.user.empresa_id,branch,from,to,docType,search];
-    const where=`c.empresa_id=$1 and c.sucursal_id=$2 and c.fecha >= $3::date and c.fecha <= $4::date
+    const status=String(req.query.estado||'VIGENTES');
+    if(!['VIGENTES','ANULADAS','TODAS'].includes(status))throw new Error('Estado inválido.');
+    const params=[req.user.empresa_id,branch,from,to,docType,search,status];
+    const where=`($7='TODAS' or ($7='VIGENTES' and c.anulada_at is null) or ($7='ANULADAS' and c.anulada_at is not null)) and c.empresa_id=$1 and c.sucursal_id=$2 and c.fecha >= $3::date and c.fecha <= $4::date
       and ($5='' or upper(btrim(coalesce(c.tipo_documento,'')))=upper(btrim($5)))
       and ($6='' or coalesce(pr.razon_social,'') ilike '%'||$6||'%'
         or coalesce(c.serie,'') ilike '%'||$6||'%'
@@ -342,11 +360,11 @@ app.get('/api/purchases/history', requireAuth, async (req, res) => {
     const base=`from compras c left join proveedores pr on pr.id=c.proveedor_id left join usuarios u on u.id=c.usuario_id
       left join lateral (select count(*)::int items,coalesce(sum(cd.cantidad),0) unidades from compra_detalles cd where cd.compra_id=c.id) d on true
       where ${where}`;
-    const rows=(await client.query(`select c.id,c.fecha::text fecha,coalesce(pr.razon_social,'Sin proveedor') proveedor,c.tipo_documento,c.serie,c.numero,
+    const rows=(await client.query(`select c.anulada_at,c.motivo_anulacion,(select nombre from usuarios where id=c.anulada_por) usuario_anulacion,c.id,c.fecha::text fecha,coalesce(pr.razon_social,'Sin proveedor') proveedor,c.tipo_documento,c.serie,c.numero,
       coalesce(u.nombre,'—') usuario,coalesce(d.items,0) items,coalesce(d.unidades,0)::numeric(14,3) unidades,c.total::numeric(14,2) total
       ${base} order by c.fecha desc,c.created_at desc,c.id desc`,params)).rows;
     const summary=(await client.query(`select count(*)::int documentos,coalesce(sum(c.total),0)::numeric(14,2) total,
-      coalesce(sum(d.unidades),0)::numeric(14,3) unidades,count(distinct c.proveedor_id)::int proveedores ${base}`,params)).rows[0];
+      coalesce(sum(d.unidades),0)::numeric(14,3) unidades,count(distinct c.proveedor_id)::int proveedores ${base} and c.anulada_at is null`,params)).rows[0];
     const documentTypes=(await client.query(`select distinct btrim(tipo_documento) tipo from compras
       where empresa_id=$1 and sucursal_id=$2 and nullif(btrim(tipo_documento),'') is not null order by tipo`,[req.user.empresa_id,branch])).rows.map(r=>r.tipo);
     await client.query('commit');
@@ -375,6 +393,8 @@ app.get('/api/sales/today',requireAuth,async(req,res)=>{
  }catch(e){if(c)await c.query('rollback');res.status(e.status||400).json({error:e.message});}finally{c?.release();}
 });
 
+registerCheckoutStatus(app,{auth:requireAuth,tx,branchAccess:ensureBranchAccess});
+
 app.post('/api/sales', requireAuth, async (req, res) => {
   let saleCommitPossible=false;
   try {
@@ -389,14 +409,17 @@ app.post('/api/sales', requireAuth, async (req, res) => {
       if(cliente_id){const cl=await c.query(`select id from clientes where id=$1 and empresa_id=$2 and activo=true`,[cliente_id,req.user.empresa_id]);if(!cl.rows[0])throw new Error('Cliente inválido para esta empresa.');}
       await requireWebDailyCash(c,req.user,sesion_caja_id,sucursal_id);
       let subtotal=0;
-      const normalized = items.map(i=>{const cantidad=numeric(i.cantidad,'Cantidad'), precio=numeric(i.precio_unitario,'Precio'),factor=numeric(i.factor_unidades??1,'Equivalencia'); if(cantidad<=0||precio<0||factor<=0||!i.producto_id) throw new Error('Producto, cantidad, equivalencia y precio inválidos.'); const line=money(cantidad*precio);subtotal=money(subtotal+line);return {...i,cantidad,precio,factor,tipo_venta:String(i.tipo_venta||'UNIDAD').trim().toUpperCase(),line};});
-      for(const item of normalized)await validateSalePresentation(c,req.user.empresa_id,sucursal_id,item);
+      const normalized = items.map(i=>{const detalle=detailedItem(i);const cantidad=numeric(i.cantidad,'Cantidad'), precio=numeric(i.precio_unitario,'Precio'),factor=numeric(i.factor_unidades??1,'Equivalencia'); if(cantidad<=0||precio<0||factor<=0||(!detalle&&!i.producto_id)) throw new Error('Producto, cantidad, equivalencia y precio inválidos.'); const line=money(cantidad*precio);subtotal=money(subtotal+line);return {...i,detalle,cantidad,precio,factor,tipo_venta:String(i.tipo_venta||'UNIDAD').trim().toUpperCase(),line};});
+      const services=await saleServices(c,req.user,sucursal_id,normalized.filter(i=>!i.detalle));
+      for(const item of normalized.filter(i=>!i.detalle))await validateSalePresentation(c,req.user.empresa_id,sucursal_id,item);
       const discount=money(numeric(req.body.descuento||0,'Descuento')); if(discount<0||discount>subtotal) throw new Error('Descuento inválido.');
       const total=money(subtotal-discount); const paid=money(pagos.reduce((s,p)=>s+numeric(p.monto,'Pago'),0)); if(Math.abs(paid-total)>0.009) throw new Error(`Los pagos (${paid.toFixed(2)}) deben sumar el total (${total.toFixed(2)}).`);
-      for(const productId of [...new Set(normalized.map(i=>i.producto_id))].sort())
+      for(const productId of [...new Set(normalized.filter(i=>!i.detalle).map(i=>i.producto_id))].filter(id=>!services.has(id)).sort())
         await prepareStockCosts(c,{empresaId:req.user.empresa_id,sucursalId:sucursal_id,productoId:productId});
       const sale = await c.query(`insert into ventas(empresa_id,sucursal_id,sesion_caja_id,cliente_id,tipo_comprobante,subtotal,descuento,total,usuario_id) values($1,$2,$3,$4,$5,$6,$7,$8,$9) returning *`, [req.user.empresa_id,sucursal_id,sesion_caja_id,cliente_id,tipo_comprobante,subtotal,discount,total,req.user.sub]);
       for (const i of normalized) {
+        if(i.detalle){await insertDetailedItem(c,sale.rows[0].id,i);continue;}
+        if(services.has(i.producto_id)){await insertServiceDetail(c,sale.rows[0].id,i,services.get(i.producto_id));continue;}
         if(!(await c.query(`select 1 from producto_sucursal ps join productos p on p.id=ps.producto_id where ps.producto_id=$1 and ps.sucursal_id=$2 and ps.activo and p.empresa_id=$3 for update of ps`,[i.producto_id,sucursal_id,req.user.empresa_id])).rowCount)throw new Error('Producto no activo en esta sucursal.');
         let remaining=Number((i.cantidad*i.factor).toFixed(3));
         const lots=await c.query(`select l.id,l.cantidad_disponible,l.costo_unitario,l.fecha_vencimiento,
@@ -418,7 +441,7 @@ app.post('/api/sales', requireAuth, async (req, res) => {
       ), exact as (select id,case when last_row=1 then coalesce(part,0)+$2::numeric-coalesce(sum(part) over(),0) else coalesce(part,0) end amount from parts)
       update venta_detalles vd set importe_neto=e.amount from exact e where vd.id=e.id`,[sale.rows[0].id,total]);
       await assertSaleProfitability(c,sale.rows[0].id,req.user.empresa_id);
-      for(const productId of [...new Set(normalized.map(i=>i.producto_id))].sort())
+      for(const productId of [...new Set(normalized.filter(i=>!i.detalle).map(i=>i.producto_id))].filter(id=>!services.has(id)).sort())
         await reconcileStockCosts(c,{empresaId:req.user.empresa_id,sucursalId:sucursal_id,productoId:productId,usuarioId:req.user.sub,referenciaTipo:'VENTA',referenciaId:sale.rows[0].id});
       for(const p of pagos){const amount=money(numeric(p.monto,'Pago'));if(amount<=0)throw new Error('El pago debe ser mayor que cero.');await c.query(`insert into venta_pagos(venta_id,metodo,monto,referencia) values($1,$2,$3,$4)`,[sale.rows[0].id,p.metodo,amount,p.referencia||null]);if(sesion_caja_id){await c.query(`insert into movimientos_caja(sesion_caja_id,tipo,concepto,metodo,monto,usuario_id) values($1,'INGRESO',$2,$3,$4,$5)`,[sesion_caja_id,`Venta ${sale.rows[0].id}`,p.metodo,amount,req.user.sub]);}}
       await enqueueSaleCpe(c,req.user.empresa_id,sale.rows[0].id);
@@ -517,7 +540,7 @@ app.get('/api/sales/:id/returns', requireAuth, async (req,res)=>{
     const {rows}=await pool.query(`select d.id,d.tipo,d.motivo,d.metodo_reembolso,d.monto,d.created_at,u.nombre usuario,
       coalesce(json_agg(json_build_object('venta_detalle_id',dd.venta_detalle_id,'cantidad',dd.cantidad,'monto',dd.monto,'producto',p.nombre)) filter(where dd.id is not null),'[]') items
       from devoluciones_venta d left join usuarios u on u.id=d.usuario_id left join devolucion_venta_detalles dd on dd.devolucion_id=d.id
-      left join venta_detalles vd on vd.id=dd.venta_detalle_id left join productos p on p.id=vd.producto_id
+      left join venta_detalles vd on vd.id=dd.venta_detalle_id left ${saleConceptJoin('vd','p')}
       where d.venta_id=$1 group by d.id,u.nombre order by d.created_at desc`,[req.params.id]);
     res.json(rows);
   }catch(error){res.status(error.status||400).json({error:error.message});}
@@ -541,7 +564,7 @@ app.post('/api/sales/:id/return', requireAuth, async (req,res)=>{
         const sameDay=await c.query(`select ((created_at at time zone 'America/Lima')::date = (now() at time zone 'America/Lima')::date) ok from ventas where id=$1`,[sale.id]);
         if(!sameDay.rows[0]?.ok) throw new Error('La anulación total solo se puede realizar el mismo día de la venta.');
       }
-      const details=await c.query(`select vd.*,coalesce(nullif(vd.factor_unidades,0),1) factor,p.nombre,coalesce(vd.presentacion_venta,p.unidad_medida,'UNIDAD') presentacion_venta from venta_detalles vd join productos p on p.id=vd.producto_id where vd.venta_id=$1 order by vd.id for update`,[sale.id]);
+      const details=await c.query(`select vd.*,coalesce(nullif(vd.factor_unidades,0),1) factor,p.nombre,coalesce(vd.presentacion_venta,p.unidad_medida,'UNIDAD') presentacion_venta from venta_detalles vd ${saleConceptJoin('vd','p')} where vd.venta_id=$1 order by vd.id for update of vd`,[sale.id]);
       const prev=await c.query(`select dd.venta_detalle_id,coalesce(sum(dd.cantidad),0) cantidad,coalesce(sum(dd.cantidad_base),0) cantidad_base,coalesce(sum(dd.monto),0) monto from devolucion_venta_detalles dd join devoluciones_venta d on d.id=dd.devolucion_id where d.venta_id=$1 group by dd.venta_detalle_id`,[sale.id]);
       const returned=new Map(prev.rows.map(x=>[x.venta_detalle_id,Number(x.cantidad)]));
       let requested=[];
@@ -611,15 +634,15 @@ app.get('/api/sales/:id/receipt', requireAuth, async (req,res)=>{
     pool.query(`select vd.id venta_detalle_id,vd.producto_id,p.codigo_interno,p.nombre,vd.cantidad,coalesce(vd.factor_unidades,1) factor_unidades,coalesce(vd.presentacion_venta,p.unidad_medida,'UNIDAD') presentacion_venta,vd.precio_unitario,vd.descuento,
       case when vd.costo_snapshot>0 then vd.costo_snapshot else coalesce(nullif(vd.factor_unidades,0),1)*coalesce(
         (select mi0.costo_unitario from movimientos_inventario mi0 where mi0.referencia_tipo='VENTA' and mi0.referencia_id=v.id and mi0.producto_id=vd.producto_id and (vd.lote_id is null or mi0.lote_id=vd.lote_id) and mi0.costo_unitario>0 order by mi0.id desc limit 1),
-        (select cd.costo_unitario from compra_detalles cd join compras c on c.id=cd.compra_id where cd.producto_id=vd.producto_id and c.sucursal_id=v.sucursal_id and cd.costo_unitario>0 and c.created_at<=v.created_at order by c.fecha desc,c.created_at desc,cd.id desc limit 1),
+        (select cd.costo_unitario from compra_detalles cd join compras c on c.anulada_at is null and c.id=cd.compra_id where cd.producto_id=vd.producto_id and c.sucursal_id=v.sucursal_id and cd.costo_unitario>0 and c.created_at<=v.created_at order by c.fecha desc,c.created_at desc,cd.id desc limit 1),
         (select mi.costo_unitario from movimientos_inventario mi where mi.producto_id=vd.producto_id and mi.sucursal_id=v.sucursal_id and mi.costo_unitario>0 and mi.created_at<=v.created_at and mi.tipo not in ('VENTA','AJUSTE_EXCEL_STOCK') order by mi.created_at desc,mi.id desc limit 1),
-        (select l2.costo_unitario from lotes l2 where l2.producto_id=vd.producto_id and l2.sucursal_id=v.sucursal_id and l2.costo_unitario>0 order by case when l2.numero_lote='AJUSTE-EXCEL' then 1 else 0 end,l2.id desc limit 1),0) end::numeric(14,4) costo_snapshot,
+        (select l2.costo_unitario from lotes l2 where l2.producto_id=vd.producto_id and l2.sucursal_id=v.sucursal_id and l2.costo_unitario>0 order by case when l2.numero_lote='AJUSTE-EXCEL' then 1 else 0 end,l2.id desc limit 1),0) end::numeric(18,8) costo_snapshot,
       vd.total,(vd.total-vd.cantidad*(case when vd.costo_snapshot>0 then vd.costo_snapshot else coalesce(nullif(vd.factor_unidades,0),1)*coalesce(
         (select mi0.costo_unitario from movimientos_inventario mi0 where mi0.referencia_tipo='VENTA' and mi0.referencia_id=v.id and mi0.producto_id=vd.producto_id and (vd.lote_id is null or mi0.lote_id=vd.lote_id) and mi0.costo_unitario>0 order by mi0.id desc limit 1),
-        (select cd.costo_unitario from compra_detalles cd join compras c on c.id=cd.compra_id where cd.producto_id=vd.producto_id and c.sucursal_id=v.sucursal_id and cd.costo_unitario>0 and c.created_at<=v.created_at order by c.fecha desc,c.created_at desc,cd.id desc limit 1),
+        (select cd.costo_unitario from compra_detalles cd join compras c on c.anulada_at is null and c.id=cd.compra_id where cd.producto_id=vd.producto_id and c.sucursal_id=v.sucursal_id and cd.costo_unitario>0 and c.created_at<=v.created_at order by c.fecha desc,c.created_at desc,cd.id desc limit 1),
         (select mi.costo_unitario from movimientos_inventario mi where mi.producto_id=vd.producto_id and mi.sucursal_id=v.sucursal_id and mi.costo_unitario>0 and mi.created_at<=v.created_at and mi.tipo not in ('VENTA','AJUSTE_EXCEL_STOCK') order by mi.created_at desc,mi.id desc limit 1),
         (select l2.costo_unitario from lotes l2 where l2.producto_id=vd.producto_id and l2.sucursal_id=v.sucursal_id and l2.costo_unitario>0 order by case when l2.numero_lote='AJUSTE-EXCEL' then 1 else 0 end,l2.id desc limit 1),0) end))::numeric(14,2) utilidad,l.numero_lote
-      from venta_detalles vd join ventas v on v.id=vd.venta_id join productos p on p.id=vd.producto_id left join lotes l on l.id=vd.lote_id where vd.venta_id=$1 order by vd.id`,[req.params.id]),
+      from venta_detalles vd join ventas v on v.id=vd.venta_id ${saleConceptJoin('vd','p')} left join lotes l on l.id=vd.lote_id where vd.venta_id=$1 order by vd.id`,[req.params.id]),
     pool.query(`select metodo,monto,referencia from venta_pagos where venta_id=$1 order by id`,[req.params.id])
   ]);
   await ensureReturnsSchema(pool);
@@ -646,7 +669,7 @@ app.get('/api/dashboard', requireAuth, async (req, res) => {
     const params=[req.user.empresa_id,branch];
     const [sales,low,exp,expired,exp30,week,payments,recent]=await Promise.all([
       pool.query(`select coalesce(sum(total),0)::numeric(14,2) ventas,count(*)::int tickets from reporte_ventas_netas where empresa_id=$1 and estado IN ('EMITIDA','DEVOLUCION_PARCIAL') and (created_at at time zone 'America/Lima')::date=(now() at time zone 'America/Lima')::date and ($2::uuid is null or sucursal_id=$2)`,params),
-      branch?lowStockCount(pool,req.user.empresa_id,branch):pool.query(`select count(*)::int cantidad from (select p.id,coalesce(sum(l.cantidad_disponible),0) stock,coalesce((select ps.stock_minimo from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2),p.stock_minimo) stock_minimo from productos p left join lotes l on l.producto_id=p.id and ($2::uuid is null or l.sucursal_id=$2) where ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.empresa_id=$1 and ($2::uuid is not null or p.activo=true) group by p.id having coalesce(sum(l.cantidad_disponible),0)<=coalesce((select ps.stock_minimo from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2),p.stock_minimo)) x`,params),
+      branch?lowStockCount(pool,req.user.empresa_id,branch):pool.query(`select count(*)::int cantidad from (select p.id,coalesce(sum(l.cantidad_disponible),0) stock,coalesce((select ps.stock_minimo from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2),p.stock_minimo) stock_minimo from productos p left join lotes l on l.producto_id=p.id and ($2::uuid is null or l.sucursal_id=$2) where p.tipo_item='PRODUCTO' and ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.empresa_id=$1 and ($2::uuid is not null or p.activo=true) group by p.id having coalesce(sum(l.cantidad_disponible),0)<=coalesce((select ps.stock_minimo from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2),p.stock_minimo)) x`,params),
       pool.query(`select count(*)::int cantidad from lotes l join productos p on p.id=l.producto_id where ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.empresa_id=$1 and l.cantidad_disponible>0 and l.fecha_vencimiento between current_date and current_date+interval '90 days' and ($2::uuid is null or l.sucursal_id=$2)`,params),
       pool.query(`select count(*)::int cantidad from lotes l join productos p on p.id=l.producto_id where ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.empresa_id=$1 and l.cantidad_disponible>0 and l.fecha_vencimiento<current_date and ($2::uuid is null or l.sucursal_id=$2)`,params),
       pool.query(`select count(*)::int cantidad from lotes l join productos p on p.id=l.producto_id where ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.empresa_id=$1 and l.cantidad_disponible>0 and l.fecha_vencimiento between current_date and current_date+interval '30 days' and ($2::uuid is null or l.sucursal_id=$2)`,params),
@@ -678,9 +701,10 @@ app.get('/api/catalogs', requireAuth, async (req,res)=>{
 });
 
 
-async function nextProductCode(db, empresaId, lock=false) {
+async function nextProductCode(db, empresaId, lock=false, branchId=null) {
+  const scope=await catalogScope(db,empresaId,branchId);
   if(lock) await db.query(`select pg_advisory_xact_lock(hashtext($1::text), 91001)`,[empresaId]);
-  const q=await db.query(`select coalesce(max((substring(codigo_interno from '^P([0-9]+)$'))::bigint),0)+1 siguiente from productos where empresa_id=$1`,[empresaId]);
+  const q=await db.query(`select coalesce(max((substring(codigo_interno from '^P([0-9]+)$'))::bigint),0)+1 siguiente from productos where empresa_id=$1 and catalogo_sucursal_id is not distinct from $2::uuid`,[empresaId,scope]);
   return 'P'+String(q.rows[0].siguiente).padStart(6,'0');
 }
 
@@ -692,21 +716,22 @@ function productDuplicateError(kind,product){
     : `Ya existe un producto con el mismo nombre: ${product.nombre}`);
   error.status=409;return error;
 }
-async function productIdentityMatches(db,empresaId,{nombre,codigo_barras},excludeId=null){
+async function productIdentityMatches(db,empresaId,{nombre,codigo_barras},excludeId=null,branchId=null){
+  const scope=await catalogScope(db,empresaId,branchId);
   const cleanName=normalizeProductName(nombre),cleanBarcode=normalizeProductBarcode(codigo_barras);
-  const barcode=cleanBarcode?(await db.query(`select id,codigo_interno,codigo_barras,nombre from productos where empresa_id=$1 and ($2::uuid is null or id<>$2) and btrim(codigo_barras)=$3 order by created_at,id limit 1`,[empresaId,excludeId,cleanBarcode])).rows[0]:null;
-  const name=cleanName?(await db.query(`select id,codigo_interno,codigo_barras,nombre from productos where empresa_id=$1 and ($2::uuid is null or id<>$2) and lower(regexp_replace(btrim(nombre),'\\s+',' ','g'))=$3 order by created_at,id limit 1`,[empresaId,excludeId,cleanName.toLowerCase()])).rows[0]:null;
-  return {cleanName,cleanBarcode,barcode,name};
+  const barcode=cleanBarcode?(await db.query(`select id,codigo_interno,codigo_barras,nombre from productos where empresa_id=$1 and ($2::uuid is null or id<>$2) and btrim(codigo_barras)=$3 and catalogo_sucursal_id is not distinct from $4::uuid order by created_at,id limit 1`,[empresaId,excludeId,cleanBarcode,scope])).rows[0]:null;
+  const name=cleanName?(await db.query(`select id,codigo_interno,codigo_barras,nombre from productos where empresa_id=$1 and ($2::uuid is null or id<>$2) and lower(regexp_replace(btrim(nombre),'\\s+',' ','g'))=$3 and catalogo_sucursal_id is not distinct from $4::uuid order by created_at,id limit 1`,[empresaId,excludeId,cleanName.toLowerCase(),scope])).rows[0]:null;
+  return {cleanName,cleanBarcode,barcode,name,scope};
 }
 async function assertProductIdentityAvailable(db,empresaId,input,excludeId=null){
-  const match=await productIdentityMatches(db,empresaId,input,excludeId);
+  const match=await productIdentityMatches(db,empresaId,input,excludeId,input.sucursal_id);
   if(match.barcode)throw productDuplicateError('barcode',match.barcode);
   if(match.name)throw productDuplicateError('name',match.name);
   return match;
 }
 
 app.get('/api/admin/products/next-code', requireAuth, async (req,res)=>{
-  try{const permissions=await effectivePermissions(pool,req.user);if(!permissions.productsAdmin?.crear)throw Object.assign(Error('No tienes permiso para crear productos.'),{status:403});res.json({codigo_interno:await nextProductCode(pool,req.user.empresa_id,false)});}catch(error){res.status(error.status||400).json({error:error.message});}
+  try{const permissions=await effectivePermissions(pool,req.user);if(!permissions.productsAdmin?.crear)throw Object.assign(Error('No tienes permiso para crear productos.'),{status:403});if(req.query.sucursal_id)await ensureBranchAccess(pool,req.user,req.query.sucursal_id);res.json({codigo_interno:await nextProductCode(pool,req.user.empresa_id,false,req.query.sucursal_id),catalogo_por_sucursal:(await catalogScope(pool,req.user.empresa_id,req.query.sucursal_id))!==null});}catch(error){res.status(error.status||400).json({error:error.message});}
 });
 
 app.get('/api/admin/products', requireAuth, async (req,res)=>{
@@ -721,7 +746,7 @@ app.get('/api/admin/products', requireAuth, async (req,res)=>{
            coalesce((select jsonb_agg(jsonb_build_object('id',pp.id,'tipo',pp.tipo,'factor_unidades',pp.factor_unidades,'precio_venta',pp.precio_venta) order by pp.factor_unidades,pp.tipo)
              from precios_producto pp where pp.producto_id=p.id and (pp.sucursal_id=$4 or (pp.sucursal_id is null and not exists(select 1 from precios_producto local where local.producto_id=p.id and local.sucursal_id=$4 and local.vigente_hasta is null and local.tipo=pp.tipo and local.factor_unidades=pp.factor_unidades))) and pp.vigente_hasta is null and pp.factor_unidades>1),'[]'::jsonb) equivalencias
       from productos p join producto_sucursal ps on ps.producto_id=p.id and ps.sucursal_id=$4 left join categorias c on c.id=p.categoria_id left join laboratorios l on l.id=p.laboratorio_id
-     where ($4::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$4)) and p.empresa_id=$1 and ($2 or ps.activo=true)
+     where p.tipo_item='PRODUCTO' and ($4::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$4)) and p.empresa_id=$1 and ($2 or ps.activo=true)
        and ($3='' or p.nombre ilike '%'||$3||'%' or p.codigo_interno ilike '%'||$3||'%' or coalesce(p.codigo_barras,'') ilike '%'||$3||'%')
      order by p.nombre limit 5000`,[req.user.empresa_id,includeInactive,q,branch]);
   res.json(rows);
@@ -795,11 +820,11 @@ app.post('/api/admin/products', requireAuth, async (req,res)=>{
       await c.query(`select pg_advisory_xact_lock(hashtext($1::text),91001)`,[req.user.empresa_id]);
       const identity=await assertProductIdentityAvailable(c,req.user.empresa_id,b);
       const codigo=b.codigo_interno;
-      if((await c.query('select 1 from productos where empresa_id=$1 and btrim(codigo_interno)=$2',[req.user.empresa_id,codigo])).rowCount){
+      if((await c.query('select 1 from productos where empresa_id=$1 and btrim(codigo_interno)=$2 and catalogo_sucursal_id is not distinct from $3::uuid',[req.user.empresa_id,codigo,identity.scope])).rowCount){
         const error=new Error('Ya existe un producto con ese código. Genera un código nuevo antes de guardar.');error.status=409;throw error;
       }
-      const q=await c.query(`insert into productos(empresa_id,codigo_interno,codigo_barras,nombre,principio_activo,concentracion,presentacion,unidad_medida,categoria_id,laboratorio_id,stock_minimo,requiere_lote,tipo_afectacion_igv)
-        values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning *`,[req.user.empresa_id,codigo,identity.cleanBarcode||null,identity.cleanName,b.principio_activo||null,b.concentracion||null,b.presentacion||null,String(b.unidad_medida).trim(),b.categoria_id||null,b.laboratorio_id||null,min,b.requiere_lote!==false,b.tipo_afectacion_igv]);
+      const q=await c.query(`insert into productos(empresa_id,codigo_interno,codigo_barras,nombre,principio_activo,concentracion,presentacion,unidad_medida,categoria_id,laboratorio_id,stock_minimo,requiere_lote,tipo_afectacion_igv,catalogo_sucursal_id)
+        values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) returning *`,[req.user.empresa_id,codigo,identity.cleanBarcode||null,identity.cleanName,b.principio_activo||null,b.concentracion||null,b.presentacion||null,String(b.unidad_medida).trim(),b.categoria_id||null,b.laboratorio_id||null,min,b.requiere_lote!==false,b.tipo_afectacion_igv,identity.scope]);
       await c.query(`insert into precios_producto(producto_id,tipo,factor_unidades,precio_venta,sucursal_id) values($1,$2,1,$3,$4)`,[q.rows[0].id,String(b.unidad_medida).trim().toUpperCase(),price,b.sucursal_id]);
       for(const e of equivalencias) await c.query(`insert into precios_producto(producto_id,tipo,factor_unidades,precio_venta,sucursal_id) values($1,$2,$3,$4,$5)`,[q.rows[0].id,e.tipo,e.factor_unidades,e.precio_venta,b.sucursal_id]);
       await linkProduct(c,q.rows[0].id,b.sucursal_id,{stock_minimo:min,stock_maximo:max});
@@ -855,6 +880,7 @@ app.get('/api/admin/products/:id/usage', requireAuth, async (req,res)=>{
   try{
     await ensureBranchAccess(pool,req.user,req.query.sucursal_id);
     await requireAnyBranchRole(pool,req.user,['Administrador']);
+    await ensureCompanyProduct(pool,req.user,req.params.id,req.query.sucursal_id);
     const own=await pool.query(`select id,codigo_interno,nombre,activo from productos where id=$1 and empresa_id=$2`,[req.params.id,req.user.empresa_id]);
     if(!own.rows[0]) throw new Error('Producto no encontrado.');
     const tables=[
@@ -877,6 +903,7 @@ app.delete('/api/admin/products/:id', requireAuth, async (req,res)=>{
     await ensureBranchAccess(pool,req.user,req.query.sucursal_id);
     await requireAnyBranchRole(pool,req.user,['Administrador']);
     const result=await tx(async c=>{
+      await ensureCompanyProduct(c,req.user,req.params.id,req.query.sucursal_id);
       const own=await c.query(`select id,codigo_interno,nombre from productos where id=$1 and empresa_id=$2 for update`,[req.params.id,req.user.empresa_id]);
       if(!own.rows[0]) throw new Error('Producto no encontrado.');
       const refs=[
@@ -992,23 +1019,23 @@ app.get('/api/inventory/alerts',requireAuth,async(req,res)=>{
     const low=await pool.query(`select p.id,p.codigo_interno,p.nombre,coalesce((select ps.stock_minimo from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2),p.stock_minimo) stock_minimo,coalesce(sum(l.cantidad_disponible),0)::numeric(14,3) stock,
       greatest(coalesce((select ps.stock_minimo from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2),p.stock_minimo)*2-coalesce(sum(l.cantidad_disponible),0),0)::numeric(14,3) sugerido
       from productos p left join lotes l on l.producto_id=p.id and l.sucursal_id=$2
-      where ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.empresa_id=$1 and ($2::uuid is not null or p.activo=true) and coalesce((select ps.stock_minimo from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2),p.stock_minimo)>0
+      where ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.tipo_item='PRODUCTO' and p.empresa_id=$1 and ($2::uuid is not null or p.activo=true) and coalesce((select ps.stock_minimo from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2),p.stock_minimo)>0
       group by p.id having coalesce(sum(l.cantidad_disponible),0)<=coalesce((select ps.stock_minimo from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2),p.stock_minimo) order by stock,p.nombre limit 200`,[req.user.empresa_id,branch]);
     const exp=await pool.query(`select l.id,p.codigo_interno,p.nombre,l.numero_lote,l.fecha_vencimiento::text fecha_vencimiento,l.cantidad_disponible,(l.fecha_vencimiento-current_date)::int dias_para_vencer
       from lotes l join productos p on p.id=l.producto_id
-      where ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.empresa_id=$1 and l.sucursal_id=$2 and p.activo=true and l.cantidad_disponible>0 and l.fecha_vencimiento is not null
+      where ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.tipo_item='PRODUCTO' and p.empresa_id=$1 and l.sucursal_id=$2 and p.activo=true and l.cantidad_disponible>0 and l.fecha_vencimiento is not null
         and l.fecha_vencimiento<=current_date+($3::int*interval '1 day')
         and ($4='' or p.nombre ilike '%'||$4||'%' or p.codigo_interno ilike '%'||$4||'%' or coalesce(l.numero_lote,'') ilike '%'||$4||'%')
       order by l.fecha_vencimiento,p.nombre limit 500`,[req.user.empresa_id,branch,days,q]);
     const meta=await pool.query(`select
       count(*) filter(where coalesce((select ps.stock_minimo from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2),p.stock_minimo)>0)::int productos_con_minimo,
       count(*) filter(where coalesce(trim(p.unidad_medida),'')='')::int unidades_vacias
-      from productos p where ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.empresa_id=$1 and ($2::uuid is not null or p.activo=true)`,[req.user.empresa_id,branch]);
+      from productos p where ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.tipo_item='PRODUCTO' and p.empresa_id=$1 and ($2::uuid is not null or p.activo=true)`,[req.user.empresa_id,branch]);
     const lots=await pool.query(`select
       count(*) filter(where l.fecha_vencimiento is not null)::int lotes_con_fecha,
       count(*) filter(where l.fecha_vencimiento is not null and l.cantidad_disponible>0)::int lotes_con_fecha_y_stock,
       count(*) filter(where l.numero_lote='AJUSTE-EXCEL' and l.cantidad_disponible>0)::int lotes_ajuste_excel
-      from lotes l join productos p on p.id=l.producto_id where ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.empresa_id=$1 and l.sucursal_id=$2`,[req.user.empresa_id,branch]);
+      from lotes l join productos p on p.id=l.producto_id where ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.tipo_item='PRODUCTO' and p.empresa_id=$1 and l.sucursal_id=$2`,[req.user.empresa_id,branch]);
     res.json({stock_bajo:low.rows,por_vencer:exp.rows,dias:days,diagnostico:{...meta.rows[0],...lots.rows[0]}});
   }catch(error){res.status(error.status||400).json({error:'Alertas: '+error.message});}
 });
@@ -1018,12 +1045,12 @@ app.get('/api/inventory/alerts',requireAuth,async(req,res)=>{
 app.get('/api/inventory/repair-preview',requireAuth,async(req,res)=>{
   try{
     const branch=req.query.sucursal_id;await ensureBranchAccess(pool,req.user,branch);await requireAnyBranchRole(pool,req.user,['Administrador','Almacén']);
-    const units=await pool.query(`select count(*)::int cantidad from productos where empresa_id=$1 and activo=true and coalesce(trim(unidad_medida),'')=''`,[req.user.empresa_id]);
+    const units=await pool.query(`select count(*)::int cantidad from productos where tipo_item='PRODUCTO' and empresa_id=$1 and activo=true and (catalogo_sucursal_id is null or catalogo_sucursal_id=$2) and coalesce(trim(unidad_medida),'')=''`,[req.user.empresa_id,branch]);
     const recover=await pool.query(`with reducciones as (
         select mi.producto_id,mi.lote_id,sum(-mi.cantidad)::numeric recuperable
         from movimientos_inventario mi join lotes l on l.id=mi.lote_id
         join productos p on p.id=mi.producto_id
-        where p.empresa_id=$1 and mi.sucursal_id=$2 and mi.tipo='AJUSTE_EXCEL_STOCK' and mi.cantidad<0 and l.fecha_vencimiento is not null
+        where p.tipo_item='PRODUCTO' and p.empresa_id=$1 and mi.sucursal_id=$2 and mi.tipo='AJUSTE_EXCEL_STOCK' and mi.cantidad<0 and l.fecha_vencimiento is not null
         group by mi.producto_id,mi.lote_id
       ), donors as (
         select producto_id,sum(cantidad_disponible)::numeric disponible from lotes
@@ -1031,7 +1058,7 @@ app.get('/api/inventory/repair-preview',requireAuth,async(req,res)=>{
       )
       select count(distinct r.producto_id)::int productos,coalesce(sum(least(r.recuperable,d.disponible)),0)::numeric unidades_posibles
       from reducciones r join donors d on d.producto_id=r.producto_id`,[req.user.empresa_id,branch]);
-    const min=await pool.query(`select count(*) filter(where stock_minimo>0)::int configurados,count(*) filter(where stock_minimo=0)::int en_cero from productos where empresa_id=$1 and activo=true`,[req.user.empresa_id]);
+    const min=await pool.query(`select count(*) filter(where stock_minimo>0)::int configurados,count(*) filter(where stock_minimo=0)::int en_cero from productos where tipo_item='PRODUCTO' and empresa_id=$1 and activo=true and (catalogo_sucursal_id is null or catalogo_sucursal_id=$2)`,[req.user.empresa_id,branch]);
     res.json({unidades_vacias:units.rows[0].cantidad,productos_vencimiento_recuperable:recover.rows[0].productos,unidades_vencimiento_recuperables:Number(recover.rows[0].unidades_posibles||0),stock_minimo:min.rows[0]});
   }catch(error){res.status(error.status||400).json({error:error.message});}
 });
@@ -1045,11 +1072,11 @@ app.post('/api/inventory/repair-metadata',requireAuth,async(req,res)=>{
       const unitFix=await c.query(`update productos p set unidad_medida=coalesce((
           select upper(pp.tipo) from precios_producto pp where pp.producto_id=p.id and pp.factor_unidades=1 and pp.vigente_hasta is null
           order by pp.vigente_desde desc limit 1),'UNIDAD'),updated_at=now()
-        where p.empresa_id=$1 and p.activo=true and coalesce(trim(p.unidad_medida),'')='' returning p.id`,[req.user.empresa_id]);
+        where p.tipo_item='PRODUCTO' and p.empresa_id=$1 and p.activo=true and (p.catalogo_sucursal_id is null or p.catalogo_sucursal_id=$2) and coalesce(trim(p.unidad_medida),'')='' returning p.id`,[req.user.empresa_id,branch]);
       // 2) Recupera solamente cantidades de lotes con vencimiento que fueron reducidas por AJUSTE_EXCEL_STOCK,
       // tomando unidades del lote AJUSTE-EXCEL del MISMO producto. El total del producto permanece idéntico.
       const products=await c.query(`select distinct mi.producto_id from movimientos_inventario mi join lotes l on l.id=mi.lote_id join productos p on p.id=mi.producto_id
-        where p.empresa_id=$1 and mi.sucursal_id=$2 and mi.tipo='AJUSTE_EXCEL_STOCK' and mi.cantidad<0 and l.fecha_vencimiento is not null`,[req.user.empresa_id,branch]);
+        where p.tipo_item='PRODUCTO' and p.empresa_id=$1 and mi.sucursal_id=$2 and mi.tipo='AJUSTE_EXCEL_STOCK' and mi.cantidad<0 and l.fecha_vencimiento is not null`,[req.user.empresa_id,branch]);
       let productsFixed=0,qtyMoved=0;
       for(const pr of products.rows){
         const donorQ=await c.query(`select id,cantidad_disponible,costo_unitario from lotes where producto_id=$1 and sucursal_id=$2 and numero_lote='AJUSTE-EXCEL' and cantidad_disponible>0 for update`,[pr.producto_id,branch]);
@@ -1086,7 +1113,7 @@ app.get('/api/purchasing/replenishment', requireAuth, async (req,res)=>{
     with stock as (
       select p.id producto_id,coalesce(sum(l.cantidad_disponible),0)::numeric stock
       from productos p left join lotes l on l.producto_id=p.id and l.sucursal_id=$2
-      where ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.empresa_id=$1 and ($2::uuid is not null or p.activo=true) group by p.id
+      where ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.tipo_item='PRODUCTO' and p.empresa_id=$1 and ($2::uuid is not null or p.activo=true) group by p.id
     ), sales30 as (
       select vd.producto_id,coalesce(sum(vd.cantidad),0)::numeric unidades
       from venta_detalles vd join ventas v on v.id=vd.venta_id
@@ -1102,11 +1129,11 @@ app.get('/api/purchasing/replenishment', requireAuth, async (req,res)=>{
       round(coalesce(v.unidades,0)/30.0,3) promedio_diario,
       coalesce(pn.cantidad,0)::numeric(14,3) pedido_pendiente,
       greatest(ceil(greatest(coalesce((select ps.stock_minimo from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2),p.stock_minimo)*2,(coalesce(v.unidades,0)/30.0)*$3)-coalesce(s.stock,0)-coalesce(pn.cantidad,0)),0)::numeric(14,3) sugerido,
-      coalesce((select cd.costo_unitario from compra_detalles cd join compras c on c.id=cd.compra_id where cd.producto_id=p.id and c.sucursal_id=$2 order by c.fecha desc,c.created_at desc limit 1),0)::numeric(14,4) ultimo_costo,
-      coalesce((select cd.costo_unitario from compra_detalles cd join compras c on c.id=cd.compra_id where cd.producto_id=p.id and c.sucursal_id=$2 order by c.fecha desc,c.created_at desc offset 1 limit 1),0)::numeric(14,4) costo_anterior,
+      coalesce((select cd.costo_unitario from compra_detalles cd join compras c on c.anulada_at is null and c.id=cd.compra_id where cd.producto_id=p.id and c.sucursal_id=$2 order by c.fecha desc,c.created_at desc limit 1),0)::numeric(18,8) ultimo_costo,
+      coalesce((select cd.costo_unitario from compra_detalles cd join compras c on c.anulada_at is null and c.id=cd.compra_id where cd.producto_id=p.id and c.sucursal_id=$2 order by c.fecha desc,c.created_at desc offset 1 limit 1),0)::numeric(18,8) costo_anterior,
       coalesce((select pp.precio_venta from precios_producto pp where pp.producto_id=p.id and (pp.sucursal_id=$2 or pp.sucursal_id is null) and pp.vigente_hasta is null and pp.factor_unidades=1 order by pp.sucursal_id nulls last,pp.vigente_desde desc,pp.id desc limit 1),0)::numeric(14,2) precio_venta
     from productos p left join stock s on s.producto_id=p.id left join sales30 v on v.producto_id=p.id left join pending pn on pn.producto_id=p.id
-    where ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.empresa_id=$1 and ($2::uuid is not null or p.activo=true)
+    where ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.tipo_item='PRODUCTO' and p.empresa_id=$1 and ($2::uuid is not null or p.activo=true)
     order by sugerido desc,venta_30d desc,p.nombre limit 500`,[req.user.empresa_id,branch,coverage]);
   res.json(rows.map(r=>({...r,margen_pct:Number(r.precio_venta)>0?money((Number(r.precio_venta)-Number(r.ultimo_costo))/Number(r.precio_venta)*100):0,variacion_costo_pct:Number(r.costo_anterior)>0?money((Number(r.ultimo_costo)-Number(r.costo_anterior))/Number(r.costo_anterior)*100):0,cobertura_dias:coverage})));
 });
@@ -1114,14 +1141,14 @@ app.get('/api/purchasing/replenishment', requireAuth, async (req,res)=>{
 app.get('/api/purchasing/no-movement', requireAuth, async (req,res)=>{
   const branch=req.query.sucursal_id; const days=Math.max(30,Math.min(365,Number(req.query.days||60)));
   try{await ensureBranchAccess(pool,req.user,branch);}catch(error){return res.status(error.status||400).json({error:error.message});}
-  const {rows}=await pool.query(`with stock as (select producto_id,sum(cantidad_disponible)::numeric(14,3) stock from lotes where sucursal_id=$2 group by producto_id), last_sale as (select vd.producto_id,max(v.created_at) ultima_venta from venta_detalles vd join ventas v on v.id=vd.venta_id where v.empresa_id=$1 and v.sucursal_id=$2 and v.estado='EMITIDA' group by vd.producto_id) select p.id,p.codigo_interno,p.nombre,coalesce(s.stock,0)::numeric(14,3) stock,ls.ultima_venta,coalesce((current_date-ls.ultima_venta::date),$3)::int dias_sin_venta from productos p left join stock s on s.producto_id=p.id left join last_sale ls on ls.producto_id=p.id where ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.empresa_id=$1 and ($2::uuid is not null or p.activo=true) and coalesce(s.stock,0)>0 and (ls.ultima_venta is null or ls.ultima_venta<now()-($3::int*interval '1 day')) order by dias_sin_venta desc,p.nombre limit 300`,[req.user.empresa_id,branch,days]); res.json(rows);
+  const {rows}=await pool.query(`with stock as (select producto_id,sum(cantidad_disponible)::numeric(14,3) stock from lotes where sucursal_id=$2 group by producto_id), last_sale as (select vd.producto_id,max(v.created_at) ultima_venta from venta_detalles vd join ventas v on v.id=vd.venta_id where v.empresa_id=$1 and v.sucursal_id=$2 and v.estado='EMITIDA' group by vd.producto_id) select p.id,p.codigo_interno,p.nombre,coalesce(s.stock,0)::numeric(14,3) stock,ls.ultima_venta,coalesce((current_date-ls.ultima_venta::date),$3)::int dias_sin_venta from productos p left join stock s on s.producto_id=p.id left join last_sale ls on ls.producto_id=p.id where ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.tipo_item='PRODUCTO' and p.empresa_id=$1 and ($2::uuid is not null or p.activo=true) and coalesce(s.stock,0)>0 and (ls.ultima_venta is null or ls.ultima_venta<now()-($3::int*interval '1 day')) order by dias_sin_venta desc,p.nombre limit 300`,[req.user.empresa_id,branch,days]); res.json(rows);
 });
 
 app.get('/api/purchasing/supplier-history', requireAuth, async (req,res)=>{
   const branch=req.query.sucursal_id; const supplier=req.query.proveedor_id||null;
   try{await ensureBranchAccess(pool,req.user,branch);}catch(error){return res.status(error.status||400).json({error:error.message});}
   const {rows}=await pool.query(`select c.id,c.fecha,c.tipo_documento,c.serie,c.numero,c.total,p.razon_social proveedor,count(cd.id)::int items
-    from compras c left join proveedores p on p.id=c.proveedor_id left join compra_detalles cd on cd.compra_id=c.id
+    from (select * from compras where anulada_at is null) c left join proveedores p on p.id=c.proveedor_id left join compra_detalles cd on cd.compra_id=c.id
     where c.empresa_id=$1 and c.sucursal_id=$2 and ($3::uuid is null or c.proveedor_id=$3)
     group by c.id,p.razon_social order by c.fecha desc,c.created_at desc limit 100`,[req.user.empresa_id,branch,supplier]); res.json(rows);
 });
@@ -1129,7 +1156,7 @@ app.get('/api/purchasing/supplier-history', requireAuth, async (req,res)=>{
 app.get('/api/purchasing/cost-history/:productId', requireAuth, async (req,res)=>{
   const branch=req.query.sucursal_id; try{await ensureBranchAccess(pool,req.user,branch);}catch(error){return res.status(error.status||400).json({error:error.message});}
   const {rows}=await pool.query(`select c.fecha,p.razon_social proveedor,cd.costo_unitario,cd.cantidad
-    from compra_detalles cd join compras c on c.id=cd.compra_id left join proveedores p on p.id=c.proveedor_id
+    from compra_detalles cd join compras c on c.anulada_at is null and c.id=cd.compra_id left join proveedores p on p.id=c.proveedor_id
     where c.empresa_id=$1 and c.sucursal_id=$2 and cd.producto_id=$3 order by c.fecha desc,c.created_at desc limit 20`,[req.user.empresa_id,branch,req.params.productId]); res.json(rows);
 });
 
@@ -1145,7 +1172,7 @@ app.post('/api/purchase-orders', requireAuth, async (req,res)=>{
     const normalized=items.map(i=>{const cantidad=numeric(i.cantidad,'Cantidad'),costo=numeric(i.costo_referencia??0,'Costo referencia');if(!i.producto_id||cantidad<=0||costo<0)throw new Error('Item de orden inválido.');return {...i,cantidad,costo};});
     const result=await tx(async c=>{if(proveedor_id){const pr=await c.query(`select id from proveedores where id=$1 and empresa_id=$2 and activo=true`,[proveedor_id,req.user.empresa_id]);if(!pr.rows[0])throw new Error('Proveedor inválido.');}
       const total=money(normalized.reduce((s,i)=>s+i.cantidad*i.costo,0)); const q=await c.query(`insert into ordenes_compra(empresa_id,sucursal_id,proveedor_id,fecha,observaciones,total_estimado,usuario_id) values($1,$2,$3,coalesce($4::date,current_date),$5,$6,$7) returning *`,[req.user.empresa_id,sucursal_id,proveedor_id,fecha,observaciones,total,req.user.sub]);
-      for(const i of normalized){await ensureCompanyProduct(c,req.user,i.producto_id);await c.query(`insert into orden_compra_detalles(orden_compra_id,producto_id,cantidad,costo_referencia,total_estimado) values($1,$2,$3,$4,$5)`,[q.rows[0].id,i.producto_id,i.cantidad,i.costo,money(i.cantidad*i.costo)]);}
+      for(const i of normalized){await ensureCompanyProduct(c,req.user,i.producto_id,sucursal_id);await c.query(`insert into orden_compra_detalles(orden_compra_id,producto_id,cantidad,costo_referencia,total_estimado) values($1,$2,$3,$4,$5)`,[q.rows[0].id,i.producto_id,i.cantidad,i.costo,money(i.cantidad*i.costo)]);}
       await writeAudit(c,req.user,'CREAR_ORDEN_COMPRA','ordenes_compra',q.rows[0].id,{total,items:normalized.length}); return q.rows[0];}); res.status(201).json(result);
   }catch(error){res.status(error.status||400).json({error:error.message});}
 });
@@ -1206,8 +1233,10 @@ app.put('/api/admin/users/:id/permissions', requireAuth, async (req,res)=>{
     const permissions=req.body?.permissions||{};
     await tx(async c=>{
       await ensureUserPermissions(c);
-      await c.query(`delete from usuario_permisos where usuario_id=$1`,[req.params.id]);
-      for(const modulo of PERMISSION_MODULES){const x=permissions[modulo]||{};await c.query(`insert into usuario_permisos(usuario_id,modulo,puede_ver,puede_crear,puede_editar,puede_eliminar) values($1,$2,$3,$4,$5,$6)`,[req.params.id,modulo,!!x.ver,!!x.crear,!!x.editar,!!x.eliminar]);}
+      // Serialize the complete permission set, including a user's first save.
+      await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[req.user.empresa_id+':user-permissions:'+req.params.id]);
+      for(const modulo of PERMISSION_MODULES){const x=permissions[modulo]||{};await c.query(`insert into usuario_permisos(usuario_id,modulo,puede_ver,puede_crear,puede_editar,puede_eliminar) values($1,$2,$3,$4,$5,$6)
+        on conflict(usuario_id,modulo) do update set puede_ver=excluded.puede_ver,puede_crear=excluded.puede_crear,puede_editar=excluded.puede_editar,puede_eliminar=excluded.puede_eliminar,updated_at=now()`,[req.params.id,modulo,!!x.ver,!!x.crear,!!x.editar,!!x.eliminar]);}
       await writeAudit(c,req.user,'ACTUALIZAR_PERMISOS','usuarios',req.params.id,{modulos:PERMISSION_MODULES.length});
     });
     res.json({ok:true});
@@ -1344,9 +1373,22 @@ app.get('/api/internal-requests', requireAuth, async (req,res)=>{
     where si.empresa_id=$1 and (si.sucursal_solicitante_id=$2 or si.sucursal_origen_id=$2) group by si.id,ss.nombre,so.nombre,u.nombre order by si.created_at desc limit 100`,[req.user.empresa_id,branch]);res.json(rows);
 });
 app.post('/api/internal-requests', requireAuth, async (req,res)=>{
-  try{const {sucursal_solicitante_id,sucursal_origen_id=null,observaciones=null,items=[]}=req.body||{};await ensureBranchAccess(pool,req.user,sucursal_solicitante_id);if(sucursal_origen_id){const q=await pool.query(`select id from sucursales where id=$1 and empresa_id=$2 and activo=true`,[sucursal_origen_id,req.user.empresa_id]);if(!q.rows[0])throw new Error('Sucursal origen inválida.');}if(!Array.isArray(items)||!items.length)throw new Error('Agrega al menos un producto.');const result=await tx(async c=>{const q=await c.query(`insert into solicitudes_internas(empresa_id,sucursal_solicitante_id,sucursal_origen_id,observaciones,usuario_solicita_id) values($1,$2,$3,$4,$5) returning *`,[req.user.empresa_id,sucursal_solicitante_id,sucursal_origen_id,observaciones,req.user.sub]);for(const i of items){const qty=numeric(i.cantidad,'Cantidad');if(!i.producto_id||qty<=0)throw new Error('Item inválido.');await ensureCompanyProduct(c,req.user,i.producto_id);await c.query(`insert into solicitud_interna_detalles(solicitud_id,producto_id,cantidad) values($1,$2,$3)`,[q.rows[0].id,i.producto_id,qty]);}await writeAudit(c,req.user,'SOLICITUD_INTERNA','solicitudes_internas',q.rows[0].id,{items:items.length});return q.rows[0];});res.status(201).json(result);}catch(error){res.status(error.status||400).json({error:error.message});}
+  try{const {sucursal_solicitante_id,sucursal_origen_id=null,observaciones=null,items=[]}=req.body||{};await ensureBranchAccess(pool,req.user,sucursal_solicitante_id);if(sucursal_origen_id){const q=await pool.query(`select id from sucursales where id=$1 and empresa_id=$2 and activo=true`,[sucursal_origen_id,req.user.empresa_id]);if(!q.rows[0])throw new Error('Sucursal origen inválida.');}if(!Array.isArray(items)||!items.length)throw new Error('Agrega al menos un producto.');const result=await tx(async c=>{const q=await c.query(`insert into solicitudes_internas(empresa_id,sucursal_solicitante_id,sucursal_origen_id,observaciones,usuario_solicita_id) values($1,$2,$3,$4,$5) returning *`,[req.user.empresa_id,sucursal_solicitante_id,sucursal_origen_id,observaciones,req.user.sub]);for(const i of items){const qty=numeric(i.cantidad,'Cantidad');if(!i.producto_id||qty<=0)throw new Error('Item inválido.');await ensureCompanyProduct(c,req.user,i.producto_id,sucursal_solicitante_id);await c.query(`insert into solicitud_interna_detalles(solicitud_id,producto_id,cantidad) values($1,$2,$3)`,[q.rows[0].id,i.producto_id,qty]);}await writeAudit(c,req.user,'SOLICITUD_INTERNA','solicitudes_internas',q.rows[0].id,{items:items.length});return q.rows[0];});res.status(201).json(result);}catch(error){res.status(error.status||400).json({error:error.message});}
 });
 
+app.get('/api/transfers/destination-products',requireAuth,async(req,res)=>{
+ try{
+  const {sucursal_origen_id:origin,sucursal_destino_id:destination}=req.query;
+  await ensureBranchAccess(pool,req.user,origin);await requireAnyBranchRole(pool,req.user,['Administrador','Almacén']);
+  const scope=await catalogScope(pool,req.user.empresa_id,origin);
+  if(!scope)return res.json({catalogo_por_sucursal:false,productos:[]});
+  if(!(await pool.query('select 1 from sucursales where id=$1 and empresa_id=$2 and activo',[destination,req.user.empresa_id])).rowCount)throw new Error('Sucursal destino inválida.');
+  const products=(await pool.query(`select p.id,p.codigo_interno,p.codigo_barras,p.nombre,p.unidad_medida,p.concentracion,p.presentacion
+   from productos p join producto_sucursal ps on ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo
+   where p.tipo_item='PRODUCTO' and p.empresa_id=$1 and p.catalogo_sucursal_id=$2 and p.activo order by p.nombre,p.id`,[req.user.empresa_id,destination])).rows;
+  res.json({catalogo_por_sucursal:true,productos:products});
+ }catch(error){res.status(error.status||400).json({error:error.message});}
+});
 app.get('/api/transfers', requireAuth, async (req,res)=>{
   const branch=req.query.sucursal_id;try{await ensureBranchAccess(pool,req.user,branch);}catch(error){return res.status(error.status||400).json({error:error.message});}
   const {rows}=await pool.query(`select t.id,t.estado,t.observaciones,t.created_at,so.nombre origen,sd.nombre destino,u.nombre usuario,
@@ -1356,7 +1398,7 @@ app.get('/api/transfers', requireAuth, async (req,res)=>{
 });
 app.post('/api/transfers', requireAuth, async (req,res)=>{
   try{const {sucursal_origen_id,sucursal_destino_id,solicitud_id=null,observaciones=null,items=[]}=req.body||{};await ensureBranchAccess(pool,req.user,sucursal_origen_id);await requireAnyBranchRole(pool,req.user,['Administrador','Almacén']);if(!sucursal_destino_id||sucursal_destino_id===sucursal_origen_id)throw new Error('Selecciona una sucursal destino diferente.');const dest=await pool.query(`select id from sucursales where id=$1 and empresa_id=$2 and activo=true`,[sucursal_destino_id,req.user.empresa_id]);if(!dest.rows[0])throw new Error('Sucursal destino inválida.');if(!Array.isArray(items)||!items.length)throw new Error('Agrega productos a la transferencia.');
-    const result=await tx(async c=>{for(const id of [sucursal_origen_id,sucursal_destino_id].sort()){const active=await c.query('select id from sucursales where id=$1 and empresa_id=$2 and activo=true for share',[id,req.user.empresa_id]);if(!active.rowCount)throw new Error('Sucursal inactiva o inválida.');}if(solicitud_id)await ensureCompanyRequest(c,req.user,solicitud_id,sucursal_origen_id,sucursal_destino_id);const t=await c.query(`insert into transferencias(empresa_id,sucursal_origen_id,sucursal_destino_id,solicitud_id,observaciones,usuario_id) values($1,$2,$3,$4,$5,$6) returning *`,[req.user.empresa_id,sucursal_origen_id,sucursal_destino_id,solicitud_id,observaciones,req.user.sub]);for(const i of items){let remaining=numeric(i.cantidad,'Cantidad');if(!i.producto_id||remaining<=0)throw new Error('Producto/cantidad inválidos.');await ensureCompanyProduct(c,req.user,i.producto_id);const lots=await c.query(`select id,numero_lote,fecha_vencimiento,costo_unitario,cantidad_disponible from lotes where producto_id=$1 and sucursal_id=$2 and cantidad_disponible>0 order by fecha_vencimiento asc nulls last,id for update`,[i.producto_id,sucursal_origen_id]);const available=lots.rows.reduce((s,l)=>s+Number(l.cantidad_disponible),0);if(available+1e-9<remaining)throw new Error(`Stock insuficiente para transferencia. Disponible: ${available}`);for(const lot of lots.rows){if(remaining<=0)break;const take=Math.min(remaining,Number(lot.cantidad_disponible));await c.query(`update lotes set cantidad_disponible=cantidad_disponible-$2 where id=$1`,[lot.id,take]);const dl=await c.query(`insert into lotes(producto_id,sucursal_id,numero_lote,fecha_vencimiento,costo_unitario,cantidad_inicial,cantidad_disponible) values($1,$2,$3,$4,$5,0,0) on conflict(producto_id,sucursal_id,numero_lote) do update set fecha_vencimiento=coalesce(excluded.fecha_vencimiento,lotes.fecha_vencimiento) returning id`,[i.producto_id,sucursal_destino_id,lot.numero_lote,lot.fecha_vencimiento,lot.costo_unitario]);await c.query(`insert into transferencia_detalles(transferencia_id,producto_id,lote_origen_id,lote_destino_id,cantidad,costo_unitario) values($1,$2,$3,$4,$5,$6)`,[t.rows[0].id,i.producto_id,lot.id,dl.rows[0].id,take,lot.costo_unitario]);await c.query(`insert into movimientos_inventario(empresa_id,sucursal_id,producto_id,lote_id,tipo,cantidad,costo_unitario,referencia_tipo,referencia_id,usuario_id) values($1,$2,$3,$4,'TRANSFERENCIA_SALIDA',$5,$6,'TRANSFERENCIA',$7,$8)`,[req.user.empresa_id,sucursal_origen_id,i.producto_id,lot.id,-take,lot.costo_unitario,t.rows[0].id,req.user.sub]);await applyPositiveStockEntry(c,{empresaId:req.user.empresa_id,sucursalId:sucursal_destino_id,productoId:i.producto_id,loteId:dl.rows[0].id,cantidad:take,costoUnitario:lot.costo_unitario,tipo:'TRANSFERENCIA_ENTRADA',referenciaTipo:'TRANSFERENCIA',referenciaId:t.rows[0].id,usuarioId:req.user.sub,increaseInitial:true});remaining=Number((remaining-take).toFixed(3));}}
+    const result=await tx(async c=>{for(const id of [sucursal_origen_id,sucursal_destino_id].sort()){const active=await c.query('select id from sucursales where id=$1 and empresa_id=$2 and activo=true for share',[id,req.user.empresa_id]);if(!active.rowCount)throw new Error('Sucursal inactiva o inválida.');}if(solicitud_id)await ensureCompanyRequest(c,req.user,solicitud_id,sucursal_origen_id,sucursal_destino_id);const resolvedItems=[];for(const item of items){await ensureCompanyProduct(c,req.user,item.producto_id,sucursal_origen_id);resolvedItems.push({...item,producto_destino_id:await independentTransferProduct(c,req.user,item.producto_id,sucursal_origen_id,sucursal_destino_id,item.producto_destino_id)});}if(solicitud_id)await assertIndependentRequestItems(c,req.user,sucursal_origen_id,solicitud_id,resolvedItems);const t=await c.query(`insert into transferencias(empresa_id,sucursal_origen_id,sucursal_destino_id,solicitud_id,observaciones,usuario_id) values($1,$2,$3,$4,$5,$6) returning *`,[req.user.empresa_id,sucursal_origen_id,sucursal_destino_id,solicitud_id,observaciones,req.user.sub]);for(const i of resolvedItems){let remaining=numeric(i.cantidad,'Cantidad');if(!i.producto_id||remaining<=0)throw new Error('Producto/cantidad inválidos.');await ensureCompanyProduct(c,req.user,i.producto_id);const lots=await c.query(`select id,numero_lote,fecha_vencimiento,costo_unitario,cantidad_disponible from lotes where producto_id=$1 and sucursal_id=$2 and cantidad_disponible>0 order by fecha_vencimiento asc nulls last,id for update`,[i.producto_id,sucursal_origen_id]);const available=lots.rows.reduce((s,l)=>s+Number(l.cantidad_disponible),0);if(available+1e-9<remaining)throw new Error(`Stock insuficiente para transferencia. Disponible: ${available}`);for(const lot of lots.rows){if(remaining<=0)break;const take=Math.min(remaining,Number(lot.cantidad_disponible));await c.query(`update lotes set cantidad_disponible=cantidad_disponible-$2 where id=$1`,[lot.id,take]);const dl=await c.query(`insert into lotes(producto_id,sucursal_id,numero_lote,fecha_vencimiento,costo_unitario,cantidad_inicial,cantidad_disponible) values($1,$2,$3,$4,$5,0,0) on conflict(producto_id,sucursal_id,numero_lote) do update set fecha_vencimiento=coalesce(excluded.fecha_vencimiento,lotes.fecha_vencimiento) returning id`,[i.producto_destino_id,sucursal_destino_id,lot.numero_lote,lot.fecha_vencimiento,lot.costo_unitario]);await c.query(`insert into transferencia_detalles(transferencia_id,producto_id,lote_origen_id,lote_destino_id,cantidad,costo_unitario,producto_destino_id) values($1,$2,$3,$4,$5,$6,$7)`,[t.rows[0].id,i.producto_id,lot.id,dl.rows[0].id,take,lot.costo_unitario,i.producto_destino_id]);await c.query(`insert into movimientos_inventario(empresa_id,sucursal_id,producto_id,lote_id,tipo,cantidad,costo_unitario,referencia_tipo,referencia_id,usuario_id) values($1,$2,$3,$4,'TRANSFERENCIA_SALIDA',$5,$6,'TRANSFERENCIA',$7,$8)`,[req.user.empresa_id,sucursal_origen_id,i.producto_id,lot.id,-take,lot.costo_unitario,t.rows[0].id,req.user.sub]);await applyPositiveStockEntry(c,{empresaId:req.user.empresa_id,sucursalId:sucursal_destino_id,productoId:i.producto_destino_id,loteId:dl.rows[0].id,cantidad:take,costoUnitario:lot.costo_unitario,tipo:'TRANSFERENCIA_ENTRADA',referenciaTipo:'TRANSFERENCIA',referenciaId:t.rows[0].id,usuarioId:req.user.sub,increaseInitial:true});remaining=Number((remaining-take).toFixed(3));}}
       if(solicitud_id){const parent=await c.query(`update solicitudes_internas set estado='ATENDIDA',usuario_resuelve_id=$2,resolved_at=now() where id=$1 and empresa_id=$3 and sucursal_solicitante_id=$4 returning id`,[solicitud_id,req.user.sub,req.user.empresa_id,sucursal_destino_id]);if(!parent.rowCount)throw new Error('Solicitud no disponible para esta empresa.');await c.query(`update solicitud_interna_detalles d set cantidad_atendida=d.cantidad from solicitudes_internas s where d.solicitud_id=s.id and s.id=$1 and s.empresa_id=$2 and s.sucursal_solicitante_id=$3`,[solicitud_id,req.user.empresa_id,sucursal_destino_id]);}
       await writeAudit(c,req.user,'TRANSFERENCIA','transferencias',t.rows[0].id,{origen:sucursal_origen_id,destino:sucursal_destino_id});return t.rows[0];});res.status(201).json(result);
   }catch(error){res.status(error.status||400).json({error:error.message});}
@@ -1481,13 +1523,13 @@ async function parseInventoryWorkbook(base64){
   const sourceFormat=map.codigo_anterior&&map.nombre&&map.stock&&map.precio&&map.costo&&map.presentacion&&map.laboratorio?'FORMATO_INVENTARIO_USUARIO':'GENERICO';
   return {sheet:ws.name,headerRow,map,sourceFormat,rows,errors,warnings};
 }
-async function findInventoryProduct(db,empresaId,item){
-  const identity=await productIdentityMatches(db,empresaId,item);
+async function findInventoryProduct(db,empresaId,item,branchId=null){
+  const identity=await productIdentityMatches(db,empresaId,item,null,branchId);
   if(identity.barcode&&normalizeProductName(identity.barcode.nombre).toLowerCase()!==identity.cleanName.toLowerCase())throw productDuplicateError('barcode',identity.barcode);
   if(identity.name&&identity.cleanBarcode&&normalizeProductBarcode(identity.name.codigo_barras)!==identity.cleanBarcode)throw productDuplicateError('name',identity.name);
   if(identity.barcode&&identity.name&&identity.barcode.id!==identity.name.id)throw new Error(`El código de barras corresponde a ${identity.barcode.nombre}, pero el nombre corresponde a ${identity.name.nombre}.`);
   const byIdentity=identity.barcode||identity.name;if(byIdentity)return byIdentity;
-  if(item.codigo_anterior){const q=await db.query(`select id,codigo_interno,codigo_barras,nombre from productos where empresa_id=$1 and codigo_anterior=$2 order by created_at limit 2`,[empresaId,String(item.codigo_anterior).trim()]);if(q.rows.length===1)return q.rows[0];if(q.rows.length>1)throw new Error(`Código anterior duplicado en la base: ${item.codigo_anterior}`);}
+  if(item.codigo_anterior){const q=await db.query(`select id,codigo_interno,codigo_barras,nombre from productos where empresa_id=$1 and codigo_anterior=$2 and catalogo_sucursal_id is not distinct from $3::uuid order by created_at limit 2`,[empresaId,String(item.codigo_anterior).trim(),identity.scope]);if(q.rows.length===1)return q.rows[0];if(q.rows.length>1)throw new Error(`Código anterior duplicado en la base: ${item.codigo_anterior}`);}
   return null;
 }
 function validateIncomingProductIdentities(rows){
@@ -1583,9 +1625,7 @@ app.get('/api/import/stock-only/template',requireAuth,async(req,res)=>{
   }catch(error){res.status(error.status||400).json({error:error.message});}
 });
 app.post('/api/import/stock-only/preview',requireAuth,async(req,res)=>{
-  try{const {sucursal_id,file_base64}=req.body||{};await ensureBranchAccess(pool,req.user,sucursal_id);await requireAnyBranchRole(pool,req.user,['Administrador','Almacén']);const parsed=await parseStockOnlyWorkbook(file_base64,sucursal_id,{allowEmpty:true});const seen=new Set();let changes=0,same=0,errors=0;
-    for(const item of parsed.rows){if(item.errors.length){errors++;continue;}try{const p=await findStockOnlyProduct(pool,req.user.empresa_id,item,sucursal_id);if(!p){item.errors.push('Producto no encontrado; esta función NO crea productos');errors++;continue;}if(seen.has(p.id)){item.errors.push('Producto repetido en el Excel');errors++;continue;}seen.add(p.id);const inv=await currentProductStock(pool,p.id,sucursal_id,false);item.producto_id=p.id;item.codigo_interno=p.codigo_interno;item.nombre_base=p.nombre;item.stock_sistema=Number(inv.total.toFixed(3));item.diferencia=Number((Number(item.stock)-item.stock_sistema).toFixed(3));const plan=await countPlan(pool,p.id,sucursal_id,inv,Number(item.stock),item.stock_exportado);item.observacion=plan.observation;item.lote_destino=plan.lot?.id||null;item.action=Math.abs(item.diferencia)<0.0001?'SIN CAMBIO':'AJUSTAR';Math.abs(item.diferencia)<0.0001?same++:changes++;}catch(e){item.errors.push(e.message);errors++;}}
-    res.json({sheet:parsed.sheet,total:parsed.rows.length,procesadas:parsed.rows.length,filas_leidas:parsed.filas_leidas,omitidos:parsed.omitidos,cambios:changes,sin_cambio:same,errores:errors,rows:[...parsed.rows].sort((a,b)=>Number(!!b.errors.length)-Number(!!a.errors.length)).slice(0,500)});
+  try{const {sucursal_id,file_base64}=req.body||{};await ensureBranchAccess(pool,req.user,sucursal_id);await requireAnyBranchRole(pool,req.user,['Administrador','Almacén']);const parsed=await parseStockOnlyWorkbook(file_base64,sucursal_id,{allowEmpty:true});res.json(await previewStockCount(pool,req.user.empresa_id,sucursal_id,parsed));
   }catch(error){res.status(error.status||400).json({error:error.message});}
 });
 app.post('/api/import/stock-only/commit',requireAuth,async(req,res)=>{
@@ -1685,9 +1725,8 @@ app.get('/api/sales/recent', requireAuth, async (req,res)=>{
 // Opciones livianas para filtros del reporte: no carga ventas.
 app.get('/api/reports/sales-options', requireAuth, async (req,res)=>{
   try{
-    const branch=String(req.query.sucursal_id||'').trim()||null;
-    if(branch) await ensureBranchAccess(pool,req.user,branch);
-    const {rows}=await pool.query(`select u.id,u.nombre from usuarios u where u.empresa_id=$1 and (exists(select 1 from usuario_sucursal us join sucursales s on s.id=us.sucursal_id where us.usuario_id=u.id and s.activo=true and s.empresa_id=$1 and ($2::uuid is null or s.id=$2)) or exists(select 1 from ventas v where v.usuario_id=u.id and v.empresa_id=$1 and ($2::uuid is null or v.sucursal_id=$2))) order by u.nombre,u.id`,[req.user.empresa_id,branch]);
+    const branch=req.reportScope.ids;
+    const {rows}=await pool.query(`select u.id,u.nombre from usuarios u where u.empresa_id=$1 and (exists(select 1 from usuario_sucursal us join sucursales s on s.id=us.sucursal_id where us.usuario_id=u.id and s.activo=true and s.empresa_id=$1 and s.id=any($2::uuid[])) or exists(select 1 from ventas v where v.usuario_id=u.id and v.empresa_id=$1 and v.sucursal_id=any($2::uuid[]))) order by u.nombre,u.id`,[req.user.empresa_id,branch]);
     res.json({usuarios:rows});
   }catch(error){res.status(error.status||400).json({error:error.message});}
 });
@@ -1709,7 +1748,7 @@ app.get('/api/reports/sales-detail', requireAuth, async (req,res)=>{
       and (v.created_at at time zone 'America/Lima')::date between $3::date and $4::date
       and ($5='' or coalesce(c.nombres,'') ilike '%'||$5||'%' or coalesce(c.nro_doc,'') ilike '%'||$5||'%'
         or coalesce(v.numero,'') ilike '%'||$5||'%' or v.id::text ilike '%'||$5||'%'
-        or exists(select 1 from reporte_detalles_netos vdx join productos px on px.id=vdx.producto_id where vdx.venta_id=v.id and (px.nombre ilike '%'||$5||'%' or px.codigo_interno ilike '%'||$5||'%' or coalesce(px.codigo_barras,'') ilike '%'||$5||'%')))
+        or exists(select 1 from reporte_detalles_netos vdx ${saleConceptJoin('vdx','px')} where vdx.venta_id=v.id and (px.nombre ilike '%'||$5||'%' or px.codigo_interno ilike '%'||$5||'%' or coalesce(px.codigo_barras,'') ilike '%'||$5||'%')))
       and ($6='' or exists(select 1 from reporte_pagos_netos vpx where vpx.venta_id=v.id and lower(vpx.metodo)=lower($6)))
       and ($7::uuid is null or v.usuario_id=$7)
       and ($8='' or upper(coalesce(v.tipo_comprobante,''))=upper($8))`;
@@ -1720,7 +1759,7 @@ app.get('/api/reports/sales-detail', requireAuth, async (req,res)=>{
       left join lateral (select count(*)::int lineas,coalesce(sum(vd.cantidad),0)::numeric(14,3) unidades,
         coalesce(sum(vd.cantidad*(case when vd.costo_snapshot>0 then vd.costo_snapshot else coalesce(nullif(vd.factor_unidades,0),1)*coalesce(
           (select mi0.costo_unitario from movimientos_inventario mi0 where mi0.referencia_tipo='VENTA' and mi0.referencia_id=v.id and mi0.producto_id=vd.producto_id and (vd.lote_id is null or mi0.lote_id=vd.lote_id) and mi0.costo_unitario>0 order by mi0.id desc limit 1),
-          (select cd.costo_unitario from compra_detalles cd join compras c2 on c2.id=cd.compra_id where cd.producto_id=vd.producto_id and c2.sucursal_id=v.sucursal_id and cd.costo_unitario>0 and c2.created_at<=v.created_at order by c2.fecha desc,c2.created_at desc,cd.id desc limit 1),
+          (select cd.costo_unitario from compra_detalles cd join compras c2 on c2.anulada_at is null and c2.id=cd.compra_id where cd.producto_id=vd.producto_id and c2.sucursal_id=v.sucursal_id and cd.costo_unitario>0 and c2.created_at<=v.created_at order by c2.fecha desc,c2.created_at desc,cd.id desc limit 1),
           (select mi.costo_unitario from movimientos_inventario mi where mi.producto_id=vd.producto_id and mi.sucursal_id=v.sucursal_id and mi.costo_unitario>0 and mi.created_at<=v.created_at and mi.tipo not in ('VENTA','AJUSTE_EXCEL_STOCK') order by mi.created_at desc,mi.id desc limit 1),
           (select l2.costo_unitario from lotes l2 where l2.producto_id=vd.producto_id and l2.sucursal_id=v.sucursal_id and l2.costo_unitario>0 order by case when l2.numero_lote='AJUSTE-EXCEL' then 1 else 0 end,l2.id desc limit 1),0) end)),0)::numeric(14,2) costo
         from reporte_detalles_netos vd where vd.venta_id=v.id) det on true
@@ -1756,7 +1795,7 @@ registerInventoryReportExports(app,{pool,auth:requireAuth,branchAccess:ensureBra
 app.get('/api/reports/center/:type', requireAuth, async (req,res)=>{
   try{
     const type=String(req.params.type||'').toLowerCase();
-    const branch=req.query.sucursal_id||null;
+    const branch=req.reportScope.ids;
     const from=req.query.desde||new Date(Date.now()-29*86400000).toISOString().slice(0,10);
     const to=req.query.hasta||new Date().toISOString().slice(0,10);
     const q=String(req.query.q||'').trim();
@@ -1766,43 +1805,47 @@ app.get('/api/reports/center/:type', requireAuth, async (req,res)=>{
     const expiredOnly=type==='expiry'&&req.query.dias==='expired';
     if(!expiredOnly&&(!/^\d{4}-\d{2}-\d{2}$/.test(from)||!/^\d{4}-\d{2}-\d{2}$/.test(to))) throw new Error('Fechas inválidas.');
     if(!expiredOnly&&from>to) throw new Error('La fecha inicio no puede ser posterior a la fecha fin.');
-    if(branch) await ensureBranchAccess(pool,req.user,branch);
+    
     const empresa=req.user.empresa_id;
     const saleDate=`(v.created_at at time zone 'America/Lima')::date between $3::date and $4::date`;
     // Mismo respaldo de costo que el modal Detalle; el lote vinculado puede tener costo cero.
     // costo_snapshot es por presentación: multiplicar por cantidad neta, sin repetir el factor.
-    const costExpr=`(case when vd.costo_snapshot>0 then vd.costo_snapshot else coalesce(nullif(vd.factor_unidades,0),1)*coalesce((select mi0.costo_unitario from movimientos_inventario mi0 where mi0.referencia_tipo='VENTA' and mi0.referencia_id=v.id and mi0.producto_id=vd.producto_id and (vd.lote_id is null or mi0.lote_id=vd.lote_id) and mi0.costo_unitario>0 order by mi0.id desc limit 1),(select cd.costo_unitario from compra_detalles cd join compras c2 on c2.id=cd.compra_id where cd.producto_id=vd.producto_id and c2.sucursal_id=v.sucursal_id and cd.costo_unitario>0 and c2.created_at<=v.created_at order by c2.fecha desc,c2.created_at desc,cd.id desc limit 1),(select mi.costo_unitario from movimientos_inventario mi where mi.producto_id=vd.producto_id and mi.sucursal_id=v.sucursal_id and mi.costo_unitario>0 and mi.created_at<=v.created_at and mi.tipo not in ('VENTA','AJUSTE_EXCEL_STOCK') order by mi.created_at desc,mi.id desc limit 1),(select l2.costo_unitario from lotes l2 where l2.producto_id=vd.producto_id and l2.sucursal_id=v.sucursal_id and l2.costo_unitario>0 order by case when l2.numero_lote='AJUSTE-EXCEL' then 1 else 0 end,l2.id desc limit 1),0) end)`;
+    const costExpr=`(case when vd.costo_snapshot>0 then vd.costo_snapshot else coalesce(nullif(vd.factor_unidades,0),1)*coalesce((select mi0.costo_unitario from movimientos_inventario mi0 where mi0.referencia_tipo='VENTA' and mi0.referencia_id=v.id and mi0.producto_id=vd.producto_id and (vd.lote_id is null or mi0.lote_id=vd.lote_id) and mi0.costo_unitario>0 order by mi0.id desc limit 1),(select cd.costo_unitario from compra_detalles cd join compras c2 on c2.anulada_at is null and c2.id=cd.compra_id where cd.producto_id=vd.producto_id and c2.sucursal_id=v.sucursal_id and cd.costo_unitario>0 and c2.created_at<=v.created_at order by c2.fecha desc,c2.created_at desc,cd.id desc limit 1),(select mi.costo_unitario from movimientos_inventario mi where mi.producto_id=vd.producto_id and mi.sucursal_id=v.sucursal_id and mi.costo_unitario>0 and mi.created_at<=v.created_at and mi.tipo not in ('VENTA','AJUSTE_EXCEL_STOCK') order by mi.created_at desc,mi.id desc limit 1),(select l2.costo_unitario from lotes l2 where l2.producto_id=vd.producto_id and l2.sucursal_id=v.sucursal_id and l2.costo_unitario>0 order by case when l2.numero_lote='AJUSTE-EXCEL' then 1 else 0 end,l2.id desc limit 1),0) end)`;
 
     if(type==='sales'){
+      const itemType=salesItemType(req.query.tipo_item),documentType=salesDocumentFilter(req.query.tipo_comprobante);
+      const lineFilter=itemType==='TODOS'?'':" and p.tipo_item='"+itemType+"'";
+      const documentFilter=itemType==='TODOS'?'':" and exists(select 1 from reporte_detalles_netos it "+saleConceptJoin('it','ip')+" where it.venta_id=v.id and (it.cantidad<>0 or it.total<>0) and ip.tipo_item='"+itemType+"')";
+      const totalExpr=itemType==='TODOS'?'v.total':'coalesce(d.importe,0)';
       const seller=req.query.usuario_id||null;
       if(seller && (typeof seller!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(seller))) throw new Error('Vendedor inválido.');
       const params=[empresa,branch,from,to,q,seller];
-      const where=`v.empresa_id=$1 and v.estado IN ('EMITIDA','DEVOLUCION_PARCIAL') and ($2::uuid is null or v.sucursal_id=$2) and ${saleDate} and ($6::uuid is null or v.usuario_id=$6)
-        and ($5='' or coalesce(c.nombres,'') ilike '%'||$5||'%' or coalesce(c.nro_doc,'') ilike '%'||$5||'%' or coalesce(v.numero,'') ilike '%'||$5||'%' or exists(select 1 from reporte_detalles_netos vdx join productos px on px.id=vdx.producto_id where vdx.venta_id=v.id and (px.nombre ilike '%'||$5||'%' or px.codigo_interno ilike '%'||$5||'%')))`;
+      const where=`v.empresa_id=$1 and v.estado IN ('EMITIDA','DEVOLUCION_PARCIAL') and ($2::uuid[] is null or v.sucursal_id=any($2::uuid[])) and ${saleDate} and ($6::uuid is null or v.usuario_id=$6)
+        and ($5='' or coalesce(c.nombres,'') ilike '%'||$5||'%' or coalesce(c.nro_doc,'') ilike '%'||$5||'%' or coalesce(v.numero,'') ilike '%'||$5||'%' or exists(select 1 from reporte_detalles_netos vdx ${saleConceptJoin('vdx','px')} where vdx.venta_id=v.id and (px.nombre ilike '%'||$5||'%' or px.codigo_interno ilike '%'||$5||'%')))`+documentFilter+documentType.sql;
       if(req.query.view==='products'){const query={...req.query,all:req.query.export?'1':'0'};const result=await salesProductReport(pool,{where,costExpr,params,query});if(req.query.export)return salesProductsExport(res,result,req.query.export,req.financialAccess);return res.json(result);}
       const base=`from reporte_ventas_netas v left join clientes c on c.id=v.cliente_id join usuarios u on u.id=v.usuario_id
-        left join lateral (select coalesce(sum(vd.cantidad),0) unidades,coalesce(sum(vd.cantidad*${costExpr}),0) costo from reporte_detalles_netos vd left join lotes lv on lv.id=vd.lote_id where vd.venta_id=v.id) d on true
+        left join lateral (select coalesce(sum(vd.cantidad),0) unidades,coalesce(sum(vd.total),0) importe,coalesce(sum(vd.cantidad*${costExpr}),0) costo from reporte_detalles_netos vd left join lotes lv on lv.id=vd.lote_id where vd.venta_id=v.id ${itemType==='TODOS'?'':"and exists(select 1 from venta_detalles fi "+saleConceptJoin('fi','ip')+" where fi.id=vd.id and ip.tipo_item='"+itemType+"')"}) d on true
         left join lateral (select string_agg(metodo,', ' order by metodo) metodo_pago from reporte_pagos_netos where venta_id=v.id) pay on true where ${where}`;
       const [list,sum,detail]=await Promise.all([
-        pool.query(`select v.id,to_char(v.created_at at time zone 'America/Lima','DD/MM/YYYY HH24:MI') fecha,coalesce(v.numero,'') numero,coalesce(c.nombres,'Público en general') cliente,u.nombre cajero,coalesce(pay.metodo_pago,'') metodo_pago,coalesce(d.unidades,0)::numeric(14,3) unidades,coalesce(d.costo,0)::numeric(14,2) costo,v.total::numeric(14,2) total,(v.total-coalesce(d.costo,0))::numeric(14,2) utilidad ${base} order by v.created_at desc${req.query.orden_recientes==='desc'?',v.id desc':''} limit 1000`,params),
-        pool.query(`select count(*)::int tickets,coalesce(sum(v.total),0)::numeric(14,2) ventas,coalesce(sum(d.unidades),0)::numeric(14,3) unidades,coalesce(sum(d.costo),0)::numeric(14,2) costo,coalesce(sum(v.total-d.costo),0)::numeric(14,2) utilidad ${base}`,params),
-        pool.query(`select v.id venta_id,to_char(v.created_at at time zone 'America/Lima','DD/MM/YYYY HH24:MI') fecha,coalesce(v.numero,'') numero,coalesce(c.nombres,'Público en general') cliente,p.codigo_interno,p.nombre producto,coalesce(vd.presentacion_venta,p.unidad_medida,'UNIDAD') unidad_medida,coalesce(sum(vd.cantidad),0)::numeric(14,3) cantidad,vd.precio_unitario::numeric(14,2) precio_unitario,coalesce(sum(vd.total),0)::numeric(14,2) total,
+        pool.query(`select v.id,v.sucursal_id,(select nombre from sucursales where id=v.sucursal_id) sucursal,to_char(v.created_at at time zone 'America/Lima','DD/MM/YYYY HH24:MI') fecha,coalesce(v.numero,'') numero,coalesce(c.nombres,'Público en general') cliente,u.nombre cajero,coalesce(pay.metodo_pago,'') metodo_pago,coalesce(d.unidades,0)::numeric(14,3) unidades,coalesce(d.costo,0)::numeric(14,2) costo,${totalExpr}::numeric(14,2) total,(${totalExpr}-coalesce(d.costo,0))::numeric(14,2) utilidad ${base} order by v.created_at desc${req.query.orden_recientes==='desc'?',v.id desc':''} limit 1000`,params),
+        pool.query(`select count(*)::int tickets,coalesce(sum(${totalExpr}),0)::numeric(14,2) ventas,coalesce(sum(d.unidades),0)::numeric(14,3) unidades,coalesce(sum(d.costo),0)::numeric(14,2) costo,coalesce(sum(${totalExpr}-d.costo),0)::numeric(14,2) utilidad ${base}`,params),
+        pool.query(`select v.id venta_id,(select nombre from sucursales where id=v.sucursal_id) sucursal,to_char(v.created_at at time zone 'America/Lima','DD/MM/YYYY HH24:MI') fecha,coalesce(v.numero,'') numero,coalesce(c.nombres,'Público en general') cliente,p.codigo_interno,p.nombre producto,p.tipo_item,coalesce(vd.presentacion_venta,p.unidad_medida,'UNIDAD') unidad_medida,coalesce(sum(vd.cantidad),0)::numeric(14,3) cantidad,vd.precio_unitario::numeric(14,2) precio_unitario,coalesce(sum(vd.total),0)::numeric(14,2) total,
           coalesce(sum(vd.cantidad*${costExpr}),0)::numeric(14,2) costo_total,
-          case when coalesce(sum(vd.cantidad),0)>0 then (sum(vd.cantidad*${costExpr})/sum(vd.cantidad)) else 0 end::numeric(14,4) costo_unitario,
+          case when coalesce(sum(vd.cantidad),0)>0 then (sum(vd.cantidad*${costExpr})/sum(vd.cantidad)) else 0 end::numeric(18,8) costo_unitario,
           (coalesce(sum(vd.total),0)-coalesce(sum(vd.cantidad*${costExpr}),0))::numeric(14,2) utilidad
-          from reporte_ventas_netas v left join clientes c on c.id=v.cliente_id join reporte_detalles_netos vd on vd.venta_id=v.id join productos p on p.id=vd.producto_id left join lotes lv on lv.id=vd.lote_id
-          where ${where}
-          group by v.id,v.created_at,v.numero,c.nombres,p.id,p.codigo_interno,p.nombre,p.unidad_medida,vd.presentacion_venta,vd.precio_unitario
+          from reporte_ventas_netas v left join clientes c on c.id=v.cliente_id join reporte_detalles_netos vd on vd.venta_id=v.id ${saleConceptJoin('vd','p')} left join lotes lv on lv.id=vd.lote_id
+          where ${where} ${lineFilter}
+          group by v.id,v.sucursal_id,v.created_at,v.numero,c.nombres,p.id,p.codigo_interno,p.nombre,p.tipo_item,p.unidad_medida,vd.presentacion_venta,vd.precio_unitario
           order by v.created_at desc,v.id,p.nombre`,params)
       ]);
-      return res.json({descripcion:'Ventas netas de devoluciones, atribuidas a la fecha de venta',summary:sum.rows[0],rows:list.rows,details:detail.rows});
+      return res.json({tipo_comprobante:documentType.value,tipo_item:itemType,descripcion:documentType.label+' · '+(itemType==='TODOS'?'Ventas netas':itemType==='SERVICIO'?'Solo servicios: importes de servicios':'Solo productos: importes de productos')+', netos de devoluciones y atribuidos a la fecha de venta',summary:sum.rows[0],rows:list.rows,details:detail.rows});
     }
 
     if(type==='cancellations'){
       await ensureReturnsSchema(pool);
       const p=[empresa,branch,from,to,q];
-      const where=`dv.empresa_id=$1 and dv.tipo='TOTAL' and ($2::uuid is null or dv.sucursal_id=$2) and (dv.created_at at time zone 'America/Lima')::date between $3::date and $4::date
-        and ($5='' or coalesce(dv.motivo,'') ilike '%'||$5||'%' or coalesce(u.nombre,'') ilike '%'||$5||'%' or coalesce(v.numero,'') ilike '%'||$5||'%' or coalesce(s.nombre,'') ilike '%'||$5||'%' or exists(select 1 from devolucion_venta_detalles ddx join reporte_detalles_netos vdx on vdx.id=ddx.venta_detalle_id join productos px on px.id=vdx.producto_id where ddx.devolucion_id=dv.id and (px.nombre ilike '%'||$5||'%' or px.codigo_interno ilike '%'||$5||'%'))) `;
+      const where=`dv.empresa_id=$1 and dv.tipo='TOTAL' and ($2::uuid[] is null or dv.sucursal_id=any($2::uuid[])) and (dv.created_at at time zone 'America/Lima')::date between $3::date and $4::date
+        and ($5='' or coalesce(dv.motivo,'') ilike '%'||$5||'%' or coalesce(u.nombre,'') ilike '%'||$5||'%' or coalesce(v.numero,'') ilike '%'||$5||'%' or coalesce(s.nombre,'') ilike '%'||$5||'%' or exists(select 1 from devolucion_venta_detalles ddx join reporte_detalles_netos vdx on vdx.id=ddx.venta_detalle_id ${saleConceptJoin('vdx','px')} where ddx.devolucion_id=dv.id and (px.nombre ilike '%'||$5||'%' or px.codigo_interno ilike '%'||$5||'%'))) `;
       const base=`from devoluciones_venta dv join reporte_ventas_netas v on v.id=dv.venta_id join sucursales s on s.id=dv.sucursal_id left join usuarios u on u.id=dv.usuario_id where ${where}`;
       const [list,sum]=await Promise.all([
         pool.query(`select dv.id,to_char(dv.created_at at time zone 'America/Lima','DD/MM/YYYY HH24:MI') fecha_anulacion,to_char(v.created_at at time zone 'America/Lima','DD/MM/YYYY HH24:MI') fecha_venta,coalesce(v.numero,'') numero,s.nombre sucursal,coalesce(u.nombre,'—') usuario,dv.motivo,dv.metodo_reembolso,dv.monto::numeric(14,2) monto,(select coalesce(sum(dd.cantidad),0) from devolucion_venta_detalles dd where dd.devolucion_id=dv.id)::numeric(14,3) unidades,(select count(*) from devolucion_venta_detalles dd where dd.devolucion_id=dv.id)::int productos ${base} order by dv.created_at desc limit 1000`,p),
@@ -1813,10 +1856,10 @@ app.get('/api/reports/center/:type', requireAuth, async (req,res)=>{
 
     if(type==='purchases'){
       const p=[empresa,branch,from,to,q];
-      const where=`c.empresa_id=$1 and ($2::uuid is null or c.sucursal_id=$2) and c.fecha between $3::date and $4::date and ($5='' or coalesce(pr.razon_social,'') ilike '%'||$5||'%' or coalesce(c.numero,'') ilike '%'||$5||'%' or exists(select 1 from compra_detalles cdx join productos px on px.id=cdx.producto_id where cdx.compra_id=c.id and (px.nombre ilike '%'||$5||'%' or px.codigo_interno ilike '%'||$5||'%')))`;
-      const base=`from compras c left join proveedores pr on pr.id=c.proveedor_id left join usuarios u on u.id=c.usuario_id left join lateral (select count(*)::int items,coalesce(sum(cantidad),0) unidades from compra_detalles where compra_id=c.id) d on true where ${where}`;
+      const where=`c.empresa_id=$1 and ($2::uuid[] is null or c.sucursal_id=any($2::uuid[])) and c.fecha between $3::date and $4::date and ($5='' or coalesce(pr.razon_social,'') ilike '%'||$5||'%' or coalesce(c.numero,'') ilike '%'||$5||'%' or exists(select 1 from compra_detalles cdx join productos px on px.id=cdx.producto_id where cdx.compra_id=c.id and (px.nombre ilike '%'||$5||'%' or px.codigo_interno ilike '%'||$5||'%')))`;
+      const base=`from (select * from compras where anulada_at is null) c left join proveedores pr on pr.id=c.proveedor_id left join usuarios u on u.id=c.usuario_id left join lateral (select count(*)::int items,coalesce(sum(cantidad),0) unidades from compra_detalles where compra_id=c.id) d on true where ${where}`;
       const [list,sum]=await Promise.all([
-        pool.query(`select c.id,c.fecha::text fecha,coalesce(pr.razon_social,'Sin proveedor') proveedor,c.tipo_documento,c.serie,c.numero,coalesce(u.nombre,'—') usuario,coalesce(d.items,0) items,coalesce(d.unidades,0)::numeric(14,3) unidades,c.total::numeric(14,2) total ${base} order by c.fecha desc,c.created_at desc limit 1000`,p),
+        pool.query(`select c.id,(select nombre from sucursales where id=c.sucursal_id) sucursal,c.fecha::text fecha,coalesce(pr.razon_social,'Sin proveedor') proveedor,c.tipo_documento,c.serie,c.numero,coalesce(u.nombre,'—') usuario,coalesce(d.items,0) items,coalesce(d.unidades,0)::numeric(14,3) unidades,c.total::numeric(14,2) total ${base} order by c.fecha desc,c.created_at desc limit 1000`,p),
         pool.query(`select count(*)::int documentos,coalesce(sum(c.total),0)::numeric(14,2) total,coalesce(sum(d.unidades),0)::numeric(14,3) unidades,count(distinct c.proveedor_id)::int proveedores,coalesce(avg(c.total),0)::numeric(14,2) promedio ${base}`,p)
       ]);
       return res.json({descripcion:'Compras registradas en el periodo seleccionado',summary:sum.rows[0],rows:list.rows});
@@ -1827,9 +1870,9 @@ app.get('/api/reports/center/:type', requireAuth, async (req,res)=>{
       const p=expiredOnly?[empresa,branch]:[empresa,branch,from,to];
       const today="(current_timestamp at time zone 'America/Lima')::date";
       const period=expiredOnly?`l.fecha_vencimiento<${today}`:'l.fecha_vencimiento between $3::date and $4::date';
-      const where=`p.empresa_id=$1 and ($2::uuid is null or l.sucursal_id=$2) and l.cantidad_disponible>0 and l.fecha_vencimiento is not null and ${period}`;
+      const where=`p.empresa_id=$1 and ($2::uuid[] is null or l.sucursal_id=any($2::uuid[])) and l.cantidad_disponible>0 and l.fecha_vencimiento is not null and ${period}`;
       const [list,sum]=await Promise.all([
-        pool.query(`select p.codigo_interno,p.nombre,l.numero_lote,l.fecha_vencimiento::text fecha_vencimiento,(l.fecha_vencimiento-${today})::int dias,l.cantidad_disponible::numeric(14,3) stock,l.costo_unitario::numeric(14,4) costo_unitario,(l.cantidad_disponible*l.costo_unitario)::numeric(14,2) valor,case when l.fecha_vencimiento<${today} then 'VENCIDO' when l.fecha_vencimiento<=${today}+30 then 'CRÍTICO' else 'PRÓXIMO' end estado from lotes l join productos p on p.id=l.producto_id where ${where} order by l.fecha_vencimiento,p.nombre limit 1000`,p),
+        pool.query(`select (select nombre from sucursales where id=l.sucursal_id) sucursal,p.codigo_interno,p.nombre,l.numero_lote,l.fecha_vencimiento::text fecha_vencimiento,(l.fecha_vencimiento-${today})::int dias,l.cantidad_disponible::numeric(14,3) stock,l.costo_unitario::numeric(18,8) costo_unitario,(l.cantidad_disponible*l.costo_unitario)::numeric(14,2) valor,case when l.fecha_vencimiento<${today} then 'VENCIDO' when l.fecha_vencimiento<=${today}+30 then 'CRÍTICO' else 'PRÓXIMO' end estado from lotes l join productos p on p.id=l.producto_id where ${where} order by l.fecha_vencimiento,p.nombre limit 1000`,p),
         pool.query(`select count(*)::int lotes,count(*) filter(where l.fecha_vencimiento<${today})::int vencidos,count(*) filter(where l.fecha_vencimiento>=${today} and l.fecha_vencimiento<=${today}+30)::int criticos,coalesce(sum(l.cantidad_disponible),0)::numeric(14,3) unidades,coalesce(sum(l.cantidad_disponible*l.costo_unitario),0)::numeric(14,2) valor from lotes l join productos p on p.id=l.producto_id where ${where}`,p)
       ]);
       return res.json({descripcion:expiredOnly?'Solo lotes vencidos con stock disponible, anteriores a hoy (hora de Perú)':`Lotes con vencimiento entre ${from} y ${to} (inclusive)`,summary:sum.rows[0],rows:list.rows});
@@ -1839,48 +1882,58 @@ app.get('/api/reports/center/:type', requireAuth, async (req,res)=>{
       const p=[empresa,branch,from,to,q,top];
       const order=type==='top-products'?'desc':'asc';
       const metric=orderKey==='ventas'?'ventas':orderKey==='utilidad'?'utilidad':'unidades';
-      const sql=`with st as (select producto_id,sum(cantidad_disponible) stock from lotes where ($2::uuid is null or sucursal_id=$2) group by producto_id), agg as (
-        select p.id,p.codigo_interno,p.nombre,coalesce(st.stock,0)::numeric(14,3) stock,coalesce(sum(vd.cantidad) filter(where v.id is not null),0)::numeric(14,3) unidades,coalesce(sum(vd.total) filter(where v.id is not null),0)::numeric(14,2) ventas,
+      const sql=`with st as (select producto_id,sum(cantidad_disponible) stock from lotes where ($2::uuid[] is null or sucursal_id=any($2::uuid[])) group by producto_id), agg as (
+        select p.id,p.codigo_interno,p.nombre,coalesce((select nombre from sucursales where id=p.catalogo_sucursal_id),'Catálogo compartido') sucursal,coalesce(st.stock,0)::numeric(14,3) stock,coalesce(sum(vd.cantidad) filter(where v.id is not null),0)::numeric(14,3) unidades,coalesce(sum(vd.total) filter(where v.id is not null),0)::numeric(14,2) ventas,
         coalesce(sum(vd.total-vd.cantidad*${costExpr}) filter(where v.id is not null),0)::numeric(14,2) utilidad,to_char(max(v.created_at) at time zone 'America/Lima','DD/MM/YYYY HH24:MI') ultima_venta
-        from productos p left join st on st.producto_id=p.id left join reporte_detalles_netos vd on vd.producto_id=p.id left join reporte_ventas_netas v on v.id=vd.venta_id and v.estado IN ('EMITIDA','DEVOLUCION_PARCIAL') and ($2::uuid is null or v.sucursal_id=$2) and (v.created_at at time zone 'America/Lima')::date between $3::date and $4::date left join lotes lv on lv.id=vd.lote_id
-        where ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo)) and p.empresa_id=$1 and ($2::uuid is not null or p.activo=true) and ($5='' or p.nombre ilike '%'||$5||'%' or p.codigo_interno ilike '%'||$5||'%') group by p.id,st.stock)
+        from productos p left join st on st.producto_id=p.id left join reporte_detalles_netos vd on vd.producto_id=p.id left join reporte_ventas_netas v on v.id=vd.venta_id and v.estado IN ('EMITIDA','DEVOLUCION_PARCIAL') and ($2::uuid[] is null or v.sucursal_id=any($2::uuid[])) and (v.created_at at time zone 'America/Lima')::date between $3::date and $4::date left join lotes lv on lv.id=vd.lote_id
+        where ($2::uuid[] is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=any($2::uuid[]) and ps.activo)) and p.empresa_id=$1 and ($2::uuid[] is not null or p.activo=true) and ($5='' or p.nombre ilike '%'||$5||'%' or p.codigo_interno ilike '%'||$5||'%') group by p.id,st.stock)
         select row_number() over(order by ${metric} ${order},nombre)::int ranking,* from agg order by ${metric} ${order},nombre limit $6`;
       const list=await pool.query(sql,p);
-      const sum=await pool.query(`with agg as (select p.id,coalesce(sum(vd.cantidad) filter(where v.id is not null),0) unidades,coalesce(sum(vd.total) filter(where v.id is not null),0) ventas,coalesce(sum(vd.total-vd.cantidad*${costExpr}) filter(where v.id is not null),0) utilidad from productos p left join reporte_detalles_netos vd on vd.producto_id=p.id left join reporte_ventas_netas v on v.id=vd.venta_id and v.estado IN ('EMITIDA','DEVOLUCION_PARCIAL') and ($2::uuid is null or v.sucursal_id=$2) and (v.created_at at time zone 'America/Lima')::date between $3::date and $4::date left join lotes lv on lv.id=vd.lote_id where ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo)) and p.empresa_id=$1 and ($2::uuid is not null or p.activo=true) and ($5='' or p.nombre ilike '%'||$5||'%' or p.codigo_interno ilike '%'||$5||'%') group by p.id) select count(*)::int productos,coalesce(sum(unidades),0)::numeric(14,3) unidades,coalesce(sum(ventas),0)::numeric(14,2) ventas,coalesce(sum(utilidad),0)::numeric(14,2) utilidad,count(*) filter(where unidades=0)::int sin_ventas from agg`,[empresa,branch,from,to,q]);
+      const sum=await pool.query(`with agg as (select p.id,coalesce(sum(vd.cantidad) filter(where v.id is not null),0) unidades,coalesce(sum(vd.total) filter(where v.id is not null),0) ventas,coalesce(sum(vd.total-vd.cantidad*${costExpr}) filter(where v.id is not null),0) utilidad from productos p left join reporte_detalles_netos vd on vd.producto_id=p.id left join reporte_ventas_netas v on v.id=vd.venta_id and v.estado IN ('EMITIDA','DEVOLUCION_PARCIAL') and ($2::uuid[] is null or v.sucursal_id=any($2::uuid[])) and (v.created_at at time zone 'America/Lima')::date between $3::date and $4::date left join lotes lv on lv.id=vd.lote_id where ($2::uuid[] is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=any($2::uuid[]) and ps.activo)) and p.empresa_id=$1 and ($2::uuid[] is not null or p.activo=true) and ($5='' or p.nombre ilike '%'||$5||'%' or p.codigo_interno ilike '%'||$5||'%') group by p.id) select count(*)::int productos,coalesce(sum(unidades),0)::numeric(14,3) unidades,coalesce(sum(ventas),0)::numeric(14,2) ventas,coalesce(sum(utilidad),0)::numeric(14,2) utilidad,count(*) filter(where unidades=0)::int sin_ventas from agg`,[empresa,branch,from,to,q]);
       return res.json({descripcion:type==='top-products'?'Ranking de productos más vendidos':'Ranking de productos menos vendidos, incluyendo productos sin ventas',summary:sum.rows[0],rows:list.rows});
     }
 
     if(type==='users'){
       const p=[empresa,branch,from,to,q];
-      const base=`from usuarios u join reporte_ventas_netas v on v.usuario_id=u.id and v.estado IN ('EMITIDA','DEVOLUCION_PARCIAL') left join reporte_detalles_netos vd on vd.venta_id=v.id left join lotes lv on lv.id=vd.lote_id where u.empresa_id=$1 and ($2::uuid is null or v.sucursal_id=$2) and (v.created_at at time zone 'America/Lima')::date between $3::date and $4::date and ($5='' or u.nombre ilike '%'||$5||'%' or u.usuario ilike '%'||$5||'%')`;
+      const base=`from usuarios u join reporte_ventas_netas v on v.usuario_id=u.id and v.estado IN ('EMITIDA','DEVOLUCION_PARCIAL') left join reporte_detalles_netos vd on vd.venta_id=v.id left join lotes lv on lv.id=vd.lote_id where u.empresa_id=$1 and ($2::uuid[] is null or v.sucursal_id=any($2::uuid[])) and (v.created_at at time zone 'America/Lima')::date between $3::date and $4::date and ($5='' or u.nombre ilike '%'||$5||'%' or u.usuario ilike '%'||$5||'%')`;
       const list=await pool.query(`select u.id,u.nombre usuario,count(distinct v.id)::int tickets,coalesce(sum(vd.cantidad),0)::numeric(14,3) unidades,coalesce(sum(vd.total),0)::numeric(14,2) ventas,coalesce(sum(vd.cantidad*${costExpr}),0)::numeric(14,2) costo,coalesce(sum(vd.total-vd.cantidad*${costExpr}),0)::numeric(14,2) utilidad,coalesce(sum(vd.total)/nullif(count(distinct v.id),0),0)::numeric(14,2) ticket_promedio ${base} group by u.id order by ventas desc`,p);
       const sum=await pool.query(`select count(distinct u.id)::int usuarios,count(distinct v.id)::int tickets,coalesce(sum(vd.cantidad),0)::numeric(14,3) unidades,coalesce(sum(vd.total),0)::numeric(14,2) ventas,coalesce(sum(vd.total-vd.cantidad*${costExpr}),0)::numeric(14,2) utilidad ${base}`,p);
       return res.json({descripcion:'Ventas y utilidad generada por usuario',summary:sum.rows[0],rows:list.rows});
     }
 
-    if(type==='inventory')return res.json(await inventoryReportPage(pool,req.user,branch,q,req.query));
+    if(type==='inventory')return res.json(await inventoryReportPage(pool,req.user,branch.length===1?branch[0]:branch,q,req.query));
 
     if(type==='payments'){
       const p=[empresa,branch,from,to];
-      const list=await pool.query(`with x as (select vp.metodo,count(*)::int operaciones,sum(vp.monto)::numeric(14,2) total from reporte_pagos_netos vp join reporte_ventas_netas v on v.id=vp.venta_id where v.empresa_id=$1 and v.estado IN ('EMITIDA','DEVOLUCION_PARCIAL') and ($2::uuid is null or v.sucursal_id=$2) and (v.created_at at time zone 'America/Lima')::date between $3::date and $4::date group by vp.metodo), t as (select coalesce(sum(total),0) total from x) select x.*,case when t.total>0 then round(x.total*100/t.total,2) else 0 end porcentaje from x cross join t order by x.total desc`,p);
+      const list=await pool.query(`with x as (select vp.metodo,count(*)::int operaciones,sum(vp.monto)::numeric(14,2) total from reporte_pagos_netos vp join reporte_ventas_netas v on v.id=vp.venta_id where v.empresa_id=$1 and v.estado IN ('EMITIDA','DEVOLUCION_PARCIAL') and ($2::uuid[] is null or v.sucursal_id=any($2::uuid[])) and (v.created_at at time zone 'America/Lima')::date between $3::date and $4::date group by vp.metodo), t as (select coalesce(sum(total),0) total from x) select x.*,case when t.total>0 then round(x.total*100/t.total,2) else 0 end porcentaje from x cross join t order by x.total desc`,p);
       const total=list.rows.reduce((a,r)=>a+Number(r.total||0),0), ops=list.rows.reduce((a,r)=>a+Number(r.operaciones||0),0), efectivo=list.rows.filter(r=>String(r.metodo).toLowerCase()==='efectivo').reduce((a,r)=>a+Number(r.total||0),0);
       return res.json({descripcion:'Cobros agrupados por método de pago',summary:{total,operaciones:ops,metodos:list.rows.length,efectivo,otros:total-efectivo},rows:list.rows});
     }
 
     if(type==='suppliers'){
       const p=[empresa,branch,from,to,q];
-      const list=await pool.query(`select coalesce(pr.razon_social,'Sin proveedor') proveedor,count(distinct c.id)::int documentos,coalesce(sum(cd.cantidad),0)::numeric(14,3) unidades,coalesce(sum(cd.total),0)::numeric(14,2) total,max(c.fecha)::text ultima_compra from compras c left join proveedores pr on pr.id=c.proveedor_id left join compra_detalles cd on cd.compra_id=c.id where c.empresa_id=$1 and ($2::uuid is null or c.sucursal_id=$2) and c.fecha between $3::date and $4::date and ($5='' or coalesce(pr.razon_social,'Sin proveedor') ilike '%'||$5||'%') group by pr.id,pr.razon_social order by total desc`,p);
+      const list=await pool.query(`select coalesce(pr.razon_social,'Sin proveedor') proveedor,count(distinct c.id)::int documentos,coalesce(sum(cd.cantidad),0)::numeric(14,3) unidades,coalesce(sum(cd.total),0)::numeric(14,2) total,max(c.fecha)::text ultima_compra from (select * from compras where anulada_at is null) c left join proveedores pr on pr.id=c.proveedor_id left join compra_detalles cd on cd.compra_id=c.id where c.empresa_id=$1 and ($2::uuid[] is null or c.sucursal_id=any($2::uuid[])) and c.fecha between $3::date and $4::date and ($5='' or coalesce(pr.razon_social,'Sin proveedor') ilike '%'||$5||'%') group by pr.id,pr.razon_social order by total desc`,p);
       const total=list.rows.reduce((a,r)=>a+Number(r.total||0),0), docs=list.rows.reduce((a,r)=>a+Number(r.documentos||0),0), units=list.rows.reduce((a,r)=>a+Number(r.unidades||0),0);
       return res.json({descripcion:'Compras acumuladas por proveedor',summary:{proveedores:list.rows.length,total,documentos:docs,unidades:units,promedio:docs?total/docs:0},rows:list.rows});
     }
 
     if(type==='management'){
       const p=[empresa,branch,from,to];
-      const sales=await pool.query(`select coalesce(sum(vd.total),0)::numeric(14,2) ventas,count(distinct v.id)::int tickets,coalesce(sum(vd.cantidad),0)::numeric(14,3) unidades,coalesce(sum(vd.cantidad*${costExpr}),0)::numeric(14,2) costo,coalesce(sum(vd.total-vd.cantidad*${costExpr}),0)::numeric(14,2) utilidad from reporte_ventas_netas v left join reporte_detalles_netos vd on vd.venta_id=v.id left join lotes lv on lv.id=vd.lote_id where v.empresa_id=$1 and v.estado IN ('EMITIDA','DEVOLUCION_PARCIAL') and ($2::uuid is null or v.sucursal_id=$2) and ${saleDate}`,p);
-      const purchases=await pool.query(`select coalesce(sum(total),0)::numeric(14,2) compras from compras where empresa_id=$1 and ($2::uuid is null or sucursal_id=$2) and fecha between $3::date and $4::date`,p);
-      const rows=await pool.query(`select s.nombre sucursal,coalesce(sum(vd.total),0)::numeric(14,2) ventas,count(distinct v.id)::int tickets,coalesce(sum(vd.cantidad),0)::numeric(14,3) unidades,coalesce(sum(vd.cantidad*${costExpr}),0)::numeric(14,2) costo,coalesce(sum(vd.total-vd.cantidad*${costExpr}),0)::numeric(14,2) utilidad from sucursales s left join reporte_ventas_netas v on v.sucursal_id=s.id and v.estado IN ('EMITIDA','DEVOLUCION_PARCIAL') and (v.created_at at time zone 'America/Lima')::date between $3::date and $4::date left join reporte_detalles_netos vd on vd.venta_id=v.id left join lotes lv on lv.id=vd.lote_id where s.empresa_id=$1 and ($2::uuid is null or s.id=$2) group by s.id order by ventas desc`,p);
-      const sm=sales.rows[0];
-      return res.json({descripcion:'Resumen gerencial del periodo seleccionado',summary:{ventas:sm.ventas,compras:purchases.rows[0].compras,utilidad:sm.utilidad,tickets:sm.tickets,ticket_promedio:Number(sm.tickets)?Number(sm.ventas)/Number(sm.tickets):0},rows:rows.rows});
+      // One database snapshot for both branch detail and totals, even while shops keep selling.
+      const result=await pool.query(`with branch_report as (
+        select s.id sucursal_id,s.nombre sucursal,
+          (select coalesce(sum(c.total),0)::numeric(14,2) from (select * from compras where anulada_at is null) c where c.empresa_id=$1 and c.sucursal_id=s.id and c.fecha between $3::date and $4::date) compras,
+          coalesce(sum(v.total),0)::numeric(14,2) ventas,count(v.id)::int tickets,
+          coalesce(sum(d.unidades),0)::numeric(14,3) unidades,coalesce(sum(d.costo),0)::numeric(14,2) costo,
+          coalesce(sum(v.total-d.costo),0)::numeric(14,2) utilidad
+        from sucursales s left join reporte_ventas_netas v on v.sucursal_id=s.id and v.empresa_id=$1 and v.estado in ('EMITIDA','DEVOLUCION_PARCIAL') and ${saleDate}
+        left join lateral (select coalesce(sum(vd.cantidad),0) unidades,coalesce(sum(vd.cantidad*${costExpr}),0) costo from reporte_detalles_netos vd left join lotes lv on lv.id=vd.lote_id where vd.venta_id=v.id) d on true
+        where s.empresa_id=$1 and s.id=any($2::uuid[]) group by s.id
+      ) select json_build_object('ventas',coalesce(sum(ventas),0),'compras',coalesce(sum(compras),0),'costo',coalesce(sum(costo),0),
+        'utilidad',coalesce(sum(utilidad),0),'tickets',coalesce(sum(tickets),0)::int,'unidades',coalesce(sum(unidades),0),
+        'sucursales',count(*)::int,'ticket_promedio',coalesce(sum(ventas)/nullif(sum(tickets),0),0)) summary,
+        coalesce(json_agg(row_to_json(branch_report) order by ventas desc,sucursal),'[]'::json) rows from branch_report`,p);
+      return res.json({descripcion:'Resumen gerencial del periodo seleccionado',...result.rows[0]});
     }
 
     throw new Error('Tipo de reporte no reconocido.');
@@ -1892,19 +1945,19 @@ app.get('/api/reports/summary', requireAuth, async (req,res)=>{
   const p=[req.user.empresa_id,branch,from,to];
   const [sales,purchases,profit,methods,top,branches]=await Promise.all([
     pool.query(`select coalesce(sum(total),0)::numeric(14,2) total,count(*)::int tickets,coalesce(avg(total),0)::numeric(14,2) ticket_promedio from reporte_ventas_netas where empresa_id=$1 and estado IN ('EMITIDA','DEVOLUCION_PARCIAL') and ($2::uuid is null or sucursal_id=$2) and (created_at at time zone 'America/Lima')::date between $3::date and $4::date`,p),
-    pool.query(`select coalesce(sum(total),0)::numeric(14,2) total,count(*)::int documentos from compras where empresa_id=$1 and ($2::uuid is null or sucursal_id=$2) and fecha between $3::date and $4::date`,p),
+    pool.query(`select coalesce(sum(total),0)::numeric(14,2) total,count(*)::int documentos from compras where anulada_at is null and empresa_id=$1 and ($2::uuid is null or sucursal_id=$2) and fecha between $3::date and $4::date`,p),
     pool.query(`select coalesce(sum(vd.total-vd.cantidad*(case when vd.costo_snapshot>0 then vd.costo_snapshot else coalesce(
-      (select cd.costo_unitario from compra_detalles cd join compras c2 on c2.id=cd.compra_id where cd.producto_id=vd.producto_id and c2.sucursal_id=v.sucursal_id and cd.costo_unitario>0 and c2.created_at<=v.created_at order by c2.fecha desc,c2.created_at desc,cd.id desc limit 1),
+      (select cd.costo_unitario from compra_detalles cd join compras c2 on c2.anulada_at is null and c2.id=cd.compra_id where cd.producto_id=vd.producto_id and c2.sucursal_id=v.sucursal_id and cd.costo_unitario>0 and c2.created_at<=v.created_at order by c2.fecha desc,c2.created_at desc,cd.id desc limit 1),
       (select mi.costo_unitario from movimientos_inventario mi where mi.producto_id=vd.producto_id and mi.sucursal_id=v.sucursal_id and mi.costo_unitario>0 and mi.created_at<=v.created_at and mi.tipo not in ('VENTA','AJUSTE_EXCEL_STOCK') order by mi.created_at desc,mi.id desc limit 1),
       (select l2.costo_unitario from lotes l2 where l2.producto_id=vd.producto_id and l2.sucursal_id=v.sucursal_id and l2.costo_unitario>0 order by case when l2.numero_lote='AJUSTE-EXCEL' then 1 else 0 end,l2.id desc limit 1),0) end)),0)::numeric(14,2) utilidad from reporte_detalles_netos vd join reporte_ventas_netas v on v.id=vd.venta_id where v.empresa_id=$1 and v.estado IN ('EMITIDA','DEVOLUCION_PARCIAL') and ($2::uuid is null or v.sucursal_id=$2) and (v.created_at at time zone 'America/Lima')::date between $3::date and $4::date`,p),
     pool.query(`select vp.metodo,coalesce(sum(vp.monto),0)::numeric(14,2) total from reporte_pagos_netos vp join reporte_ventas_netas v on v.id=vp.venta_id where v.empresa_id=$1 and v.estado IN ('EMITIDA','DEVOLUCION_PARCIAL') and ($2::uuid is null or v.sucursal_id=$2) and (v.created_at at time zone 'America/Lima')::date between $3::date and $4::date group by vp.metodo order by total desc`,p),
     pool.query(`select p.nombre,sum(vd.cantidad)::numeric(14,3) unidades,sum(vd.total)::numeric(14,2) ventas,
       sum(vd.total-vd.cantidad*(case when vd.costo_snapshot>0 then vd.costo_snapshot else coalesce(
         (select mi0.costo_unitario from movimientos_inventario mi0 where mi0.referencia_tipo='VENTA' and mi0.referencia_id=v.id and mi0.producto_id=vd.producto_id and (vd.lote_id is null or mi0.lote_id=vd.lote_id) and mi0.costo_unitario>0 order by mi0.id desc limit 1),
-        (select cd.costo_unitario from compra_detalles cd join compras c2 on c2.id=cd.compra_id where cd.producto_id=vd.producto_id and c2.sucursal_id=v.sucursal_id and cd.costo_unitario>0 and c2.created_at<=v.created_at order by c2.fecha desc,c2.created_at desc,cd.id desc limit 1),
+        (select cd.costo_unitario from compra_detalles cd join compras c2 on c2.anulada_at is null and c2.id=cd.compra_id where cd.producto_id=vd.producto_id and c2.sucursal_id=v.sucursal_id and cd.costo_unitario>0 and c2.created_at<=v.created_at order by c2.fecha desc,c2.created_at desc,cd.id desc limit 1),
         (select mi.costo_unitario from movimientos_inventario mi where mi.producto_id=vd.producto_id and mi.sucursal_id=v.sucursal_id and mi.costo_unitario>0 and mi.created_at<=v.created_at and mi.tipo not in ('VENTA','AJUSTE_EXCEL_STOCK') order by mi.created_at desc,mi.id desc limit 1),
         (select l2.costo_unitario from lotes l2 where l2.producto_id=vd.producto_id and l2.sucursal_id=v.sucursal_id and l2.costo_unitario>0 order by case when l2.numero_lote='AJUSTE-EXCEL' then 1 else 0 end,l2.id desc limit 1),0) end))::numeric(14,2) utilidad
-      from reporte_detalles_netos vd join reporte_ventas_netas v on v.id=vd.venta_id join productos p on p.id=vd.producto_id where v.empresa_id=$1 and v.estado IN ('EMITIDA','DEVOLUCION_PARCIAL') and ($2::uuid is null or v.sucursal_id=$2) and (v.created_at at time zone 'America/Lima')::date between $3::date and $4::date group by p.id order by ventas desc limit 20`,p),
+      from reporte_detalles_netos vd join reporte_ventas_netas v on v.id=vd.venta_id ${saleConceptJoin('vd','p')} where v.empresa_id=$1 and v.estado IN ('EMITIDA','DEVOLUCION_PARCIAL') and ($2::uuid is null or v.sucursal_id=$2) and (v.created_at at time zone 'America/Lima')::date between $3::date and $4::date group by p.id,p.nombre order by ventas desc limit 20`,p),
     pool.query(`select s.id,s.nombre,coalesce(sum(v.total),0)::numeric(14,2) ventas,count(v.id)::int tickets from sucursales s left join reporte_ventas_netas v on v.sucursal_id=s.id and v.estado IN ('EMITIDA','DEVOLUCION_PARCIAL') and (v.created_at at time zone 'America/Lima')::date between $3::date and $4::date where s.empresa_id=$1 and ($2::uuid is null or s.id=$2) group by s.id order by ventas desc`,p)
   ]);res.json({desde:from,hasta:to,ventas:sales.rows[0],compras:purchases.rows[0],utilidad:profit.rows[0].utilidad,metodos_pago:methods.rows,top_productos:top.rows,sucursales:branches.rows});
 });
@@ -1925,9 +1978,14 @@ export async function initializeDatabase({migrate=true}={}) {
       and to_regclass('public.reporte_ventas_netas') is not null
       and to_regclass('public.reporte_detalles_netos') is not null
       and to_regclass('public.reporte_pagos_netos') is not null
+      and to_regclass('public.venta_conceptos') is not null
       and to_regclass('public.compra_documentos_unicos') is not null
       and to_regclass('public.inventario_inicial_importaciones') is not null
       and exists(select 1 from pg_attribute where attrelid='public.sesiones_caja'::regclass and attname='fecha_operativa' and not attisdropped)
+      and exists(select 1 from pg_attribute where attrelid='public.productos'::regclass and attname='catalogo_sucursal_id' and not attisdropped)
+      and exists(select 1 from pg_attribute where attrelid='public.productos'::regclass and attname='tipo_item' and not attisdropped)
+      and exists(select 1 from pg_attribute where attrelid='public.productos'::regclass and attname='costo_servicio' and not attisdropped)
+      and exists(select 1 from pg_attribute where attrelid='public.compras'::regclass and attname='anulada_at' and not attisdropped)
       and to_regclass('public.uq_productos_empresa_codigo_interno_normalizado') is not null
       and to_regclass('public.uq_productos_empresa_barcode_normalizado') is not null
       and to_regclass('public.uq_productos_empresa_nombre_normalizado') is not null
@@ -1956,6 +2014,11 @@ export async function initializeDatabase({migrate=true}={}) {
   await pool.query(await readFile(path.resolve(here,'../../database/migrations/014_web27_purchase_identity.sql'),'utf8'));
   await pool.query(await readFile(path.resolve(here,'../../database/migrations/015_web27_initial_imports.sql'),'utf8'));
   await pool.query(await readFile(path.resolve(here,'../../database/migrations/016_web27_daily_cash.sql'),'utf8'));
+  await pool.query(await readFile(path.resolve(here,'../../database/migrations/017_catalogo_independiente_sucursal.sql'),'utf8'));
+  await pool.query(await readFile(path.resolve(here,'../../database/migrations/018_costos_ocho_decimales.sql'),'utf8'));
+  await pool.query(await readFile(path.resolve(here,'../../database/migrations/019_servicios_sin_stock.sql'),'utf8'));
+  await pool.query(await readFile(path.resolve(here,'../../database/migrations/020_anulacion_compras.sql'),'utf8'));
+  await pool.query(await readFile(path.resolve(here,'../../database/migrations/021_items_detallados.sql'),'utf8'));
   runtimeSchemaReady=true;
 }
 app.use((error,_req,res,_next)=>{console.error('WEB_REQUEST_ERROR',/^[A-Z0-9_]{1,40}$/.test(error.code||'')?error.code:'CONTROLLED');if(!res.headersSent)res.status(503).json({error:'Servicio temporalmente no disponible.',code:'SERVICIO_NO_DISPONIBLE'});});

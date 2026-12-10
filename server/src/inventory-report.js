@@ -9,33 +9,44 @@ const base=`from productos p left join lateral (
  order by pp.producto_id,(pp.sucursal_id is not null) desc,pp.vigente_desde desc
 ) pr on pr.producto_id=p.id
 where ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true))
-and p.empresa_id=$1 and ($2::uuid is not null or p.activo=true)
+and p.tipo_item='PRODUCTO' and p.empresa_id=$1 and ($2::uuid is not null or p.activo=true)
 and ($3='' or p.nombre ilike '%'||$3||'%' or p.codigo_interno ilike '%'||$3||'%')`;
 const minimum=`coalesce((select ps.stock_minimo from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2),p.stock_minimo)`;
 const columns=`p.codigo_interno,p.nombre,p.unidad_medida,${minimum} stock_minimo,coalesce(st.stock,0)::numeric(14,3) stock,
- coalesce(st.costo,0)::numeric(14,4) costo,coalesce(pr.precio_venta,0)::numeric(14,2) precio,coalesce(st.valor,0)::numeric(14,2) valor,p.id`;
+ coalesce(st.costo,0)::numeric(18,8) costo,coalesce(pr.precio_venta,0)::numeric(14,2) precio,coalesce(st.valor,0)::numeric(14,2) valor,p.id`;
 const summarySql=`select count(*)::int productos,coalesce(sum(st.stock),0)::numeric(14,3) unidades,
  count(*) filter(where coalesce(st.stock,0)<=0)::int sin_stock,
  count(*) filter(where ${minimum}>0 and coalesce(st.stock,0)<=${minimum})::int stock_bajo,
  coalesce(sum(st.valor),0)::numeric(14,2) valor ${base}`;
 const pageSql=`select ${columns} ${base} order by p.nombre,p.id limit $4 offset $5`;
+const branchBase=`from productos p join producto_sucursal scope on scope.producto_id=p.id and scope.activo=true
+ join sucursales bs on bs.id=scope.sucursal_id and bs.empresa_id=p.empresa_id
+ left join lateral (select coalesce(sum(cantidad_disponible),0) stock,coalesce(sum(cantidad_disponible*costo_unitario),0) valor,
+ coalesce(sum(cantidad_disponible*costo_unitario)/nullif(sum(cantidad_disponible),0),0) costo from lotes where producto_id=p.id and sucursal_id=bs.id) st on true
+ left join lateral (select precio_venta from precios_producto pp where pp.producto_id=p.id and (pp.sucursal_id=bs.id or pp.sucursal_id is null) and pp.vigente_hasta is null order by (pp.sucursal_id is not null) desc,pp.vigente_desde desc limit 1) pr on true
+ where p.tipo_item='PRODUCTO' and p.empresa_id=$1 and bs.id=any($2::uuid[]) and ($3='' or p.nombre ilike '%'||$3||'%' or p.codigo_interno ilike '%'||$3||'%')`;
+const branchMinimum='coalesce(scope.stock_minimo,p.stock_minimo)';
+const branchColumns=`bs.nombre sucursal,bs.id sucursal_id,${columns.replaceAll(minimum,branchMinimum)}`;
+const branchSummary=summarySql.replaceAll(minimum,branchMinimum).replace(base,branchBase);
+const branchPage=`select ${branchColumns} ${branchBase} order by bs.nombre,p.nombre,p.id limit $4 offset $5`;
+const queries=branch=>Array.isArray(branch)?{summary:branchSummary,page:branchPage}:{summary:summarySql,page:pageSql};
 const filter=(user,branch,q)=>[user.empresa_id,branch||null,String(q||'').trim()];
 async function snapshot(pool,fn){const c=await pool.connect();try{await c.query('begin isolation level repeatable read read only');const out=await fn(c);await c.query('commit');return out;}catch(e){await c.query('rollback').catch(()=>{});throw e;}finally{c.release();}}
 export async function inventoryReportPage(pool,user,branch,q,query={}) {
  const page=Number(query.page??1),size=Number(query.page_size??100);
  if(!Number.isSafeInteger(page)||page<1||!Number.isSafeInteger(size)||size<1||size>250)throw Object.assign(Error('Paginación de inventario inválida.'),{status:400});
- return snapshot(pool,async c=>{const params=filter(user,branch,q),summary=(await c.query(summarySql,params)).rows[0],pages=Math.max(1,Math.ceil(summary.productos/size)),current=Math.min(page,pages),rows=(await c.query(pageSql,[...params,size,(current-1)*size])).rows;
+ return snapshot(pool,async c=>{const sql=queries(branch),params=filter(user,branch,q),summary=(await c.query(sql.summary,params)).rows[0],pages=Math.max(1,Math.ceil(summary.productos/size)),current=Math.min(page,pages),rows=(await c.query(sql.page,[...params,size,(current-1)*size])).rows;
   return {descripcion:'Inventario actual y valorización de stock',summary,rows,pagination:{page:current,page_size:size,total:summary.productos,pages},export_filters:{sucursal_id:branch||'',q:String(q||'').trim()}};
  });
 }
 const fields=['codigo_interno','nombre','unidad_medida','stock_minimo','stock','costo','precio','valor'];
 const headings=['Código','Producto','Unidad','Stock mínimo','Stock','Costo unitario','Precio venta','Valor stock'];
 const inventoryExportColumns=access=>fields.map((f,i)=>[f,headings[i]]).filter(([f])=>access?.cost||!['costo','valor'].includes(f));
-async function* allRows(c,params){for(let offset=0;;offset+=500){const rows=(await c.query(pageSql,[...params,500,offset])).rows;for(const row of rows)yield row;if(rows.length<500)break;}}
+async function* allRows(c,params){for(let offset=0;;offset+=500){const rows=(await c.query(queries(params[1]).page,[...params,500,offset])).rows;for(const row of rows)yield row;if(rows.length<500)break;}}
 async function write(res,chunk){if(res.destroyed)throw Error('Descarga cancelada.');if(res.write(chunk))return;await new Promise((resolve,reject)=>{const cleanup=()=>{res.off('drain',drain);res.off('error',fail);res.off('close',closed);},drain=()=>{cleanup();resolve();},fail=e=>{cleanup();reject(e);},closed=()=>fail(Error('Descarga cancelada.'));res.once('drain',drain);res.once('error',fail);res.once('close',closed);});}
 // Stream complete inventory PDFs page by page; only a 500-row DB batch and one page are held in memory.
 async function inventoryPdf(c,params,summary,res,access={}){
- const selected=inventoryExportColumns(access),fields=selected.map(x=>x[0]),headings=selected.map(x=>x[1]);
+ const selected=[...(Array.isArray(params[1])?[['sucursal','Sucursal']]:[]),...inventoryExportColumns(access)],fields=selected.map(x=>x[0]),headings=selected.map(x=>x[1]);
  const pageCount=Math.max(1,Math.ceil(summary.productos/42)),offsets=[0];let position=0;
  const emit=async value=>{const b=Buffer.isBuffer(value)?value:Buffer.from(value,'latin1');await write(res,b);position+=b.length;};
  const object=async(id,body)=>{offsets[id]=position;await emit(id+' 0 obj\n'+body+'\nendobj\n');};
@@ -54,9 +65,9 @@ async function inventoryPdf(c,params,summary,res,access={}){
 }
 export function registerInventoryReportExports(app,{pool,auth,branchAccess}){
  app.get('/api/reports/center/inventory/export.:format',auth,async(req,res)=>{
-  try{const format=req.params.format;if(!['xlsx','pdf'].includes(format))throw Object.assign(Error('Formato no admitido.'),{status:400});const branch=req.query.sucursal_id||null;if(branch)await branchAccess(pool,req.user,branch);
-   await snapshot(pool,async c=>{const params=filter(req.user,branch,req.query.q),summary=(await c.query(summarySql,params)).rows[0];res.setHeader('X-Total-Count',String(summary.productos));res.setHeader('Content-Disposition','attachment; filename="EDUXFAC_inventario_completo.'+format+'"');
-    const selected=inventoryExportColumns(req.financialAccess),exportFields=selected.map(x=>x[0]),exportHeadings=selected.map(x=>x[1]);
+  try{const format=req.params.format;if(!['xlsx','pdf'].includes(format))throw Object.assign(Error('Formato no admitido.'),{status:400});let branch=req.reportScope?.ids||req.query.sucursal_id||null;if(Array.isArray(branch)&&branch.length===1)branch=branch[0];if(branch&&!Array.isArray(branch))await branchAccess(pool,req.user,branch);
+   await snapshot(pool,async c=>{const params=filter(req.user,branch,req.query.q),summary=(await c.query(queries(branch).summary,params)).rows[0];res.setHeader('X-Total-Count',String(summary.productos));res.setHeader('Content-Disposition','attachment; filename="EDUXFAC_inventario_completo.'+format+'"');
+    const selected=[...(Array.isArray(branch)?[['sucursal','Sucursal']]:[]),...inventoryExportColumns(req.financialAccess)],exportFields=selected.map(x=>x[0]),exportHeadings=selected.map(x=>x[1]);
     if(format==='xlsx'){
      res.setHeader('Content-Type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
      const workbook=new ExcelJS.stream.xlsx.WorkbookWriter({stream:res,useStyles:true,useSharedStrings:false}),sheet=workbook.addWorksheet('Inventario');sheet.addRow(['EDUXFAC - Inventario completo']).commit();sheet.addRow(['Productos',summary.productos,'Unidades',Number(summary.unidades),...(req.financialAccess?.cost?['Valor',Number(summary.valor)]:[])]).commit();sheet.addRow(exportHeadings).commit();

@@ -1,6 +1,13 @@
 // Every API family is explicitly mapped; unknown operations fail closed.
-export function routePermission(method, path, body = {}) {
+export function routePermission(method, path, body = {}, permissions = {}) {
   const action = method === 'GET' || method === 'HEAD' ? 'ver' : method === 'DELETE' ? 'eliminar' : method === 'POST' ? 'crear' : 'editar';
+  // A purchasing reader can open the same document from Compras or Reportes.
+  // The handler still validates the document's company and assigned branch.
+  if (method === 'GET' && /^\/api\/reports\/purchases\/[^/]+\/detail$/.test(path) && permissions.purchases?.ver) return ['purchases','ver'];
+  if (method === 'GET' && path === '/api/reports/center/purchases' && permissions.purchases?.ver) return ['purchases','ver'];
+  // Report readers may inspect the sale shown in their report without gaining
+  // any permission to create, return or cancel sales. Financial redaction stays active.
+  if (method === 'GET' && /^\/api\/sales\/[^/]+\/receipt$/.test(path) && !permissions.sales?.ver && permissions.reports?.ver) return ['reports','ver'];
   if (/^\/api\/sales\/[^/]+\/return$/.test(path)) return ['sales', String(body.tipo).toUpperCase() === 'TOTAL' ? 'eliminar' : 'editar'];
   if (path === '/api/cash/close') return ['cash', 'editar'];
   if (/^\/api\/inventory\/(adjustments|set-stock|repair-metadata)$/.test(path)) return ['inventory', 'editar'];
@@ -10,7 +17,9 @@ export function routePermission(method, path, body = {}) {
   if(path==='/api/sunat/schedule'&&method!=='GET')return ['settings','editar'];
   if(path.startsWith('/api/sunat/batches')&&method!=='GET')return ['settings','editar'];
   if(/^\/api\/sunat\/documents\/[^/]+\/note$/.test(path))return ['settings','editar'];
+  if (/^\/api\/purchases\/[^/]+\/cancel$/.test(path)) return ['purchases','eliminar'];
   const families = [
+    ['/api/admin/services','services'], ['/api/services','sales'],
     ['/api/sunat','sales'],
     ['/api/admin/products', 'productsAdmin'], ['/api/admin/clients', 'customers'],
     ['/api/admin/suppliers', 'suppliers'], ['/api/admin/users', 'usersAdmin'],
