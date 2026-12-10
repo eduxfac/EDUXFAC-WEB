@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "component": "web",
+  "indexes": [
+    {
+      "name": "edx_perf_precios_vigentes",
+      "table": "precios_producto",
+      "columns": ["producto_id", "sucursal_id", "vigente_desde", "id", "vigente_hasta"],
+      "keys": ["producto_id", "sucursal_id", "vigente_desde DESC", "id DESC"],
+      "where": "vigente_hasta IS NULL",
+      "purpose": "Consulta de precio por producto en la página del buscador; reutiliza el índice del plan 20261031 si ya está aplicado."
+    },
+    {
+      "name": "edx_search_productos_sucursal",
+      "table": "producto_sucursal",
+      "columns": ["sucursal_id", "producto_id", "activo"],
+      "keys": ["sucursal_id", "producto_id"],
+      "where": "activo",
+      "purpose": "Acotar los productos activos a la sucursal seleccionada antes de consultar sus detalles."
+    }
+  ]
+}

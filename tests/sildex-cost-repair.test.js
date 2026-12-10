@@ -1,0 +1,24 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {randomUUID} from 'node:crypto';
+import {createFixture,ids} from './helpers/initial-inventory-template-fixture.js';
+import {repairSildexBelen} from '../operations/repair-costs/repair-sildex-belen.mjs';
+const normalize=value=>JSON.parse(JSON.stringify(value));
+test('corrección Sildex Belén conserva cantidades, venta, historia y otras sucursales; repetición rechazada',async t=>{
+ const f=await createFixture();t.after(()=>f.close());
+ await f.query("update empresas set ruc='20606624043' where id=$1",[ids.empresaA]);await f.query("update sucursales set nombre='BOTICA BELEN' where id=$1",[ids.sucursalA]);await f.query("update productos set nombre='SILDEX 100MG' where id=$1",[ids.productoA]);
+ await f.query('update lotes set cantidad_inicial=27,cantidad_disponible=27,costo_unitario=16.78,valor_base_costos=0 where producto_id=$1 and sucursal_id=$2',[ids.productoA,ids.sucursalA]);
+ const lots=normalize((await f.query('select * from lotes where producto_id=$1 and sucursal_id=$2 order by id',[ids.productoA,ids.sucursalA])).rows),lot=lots[0];
+ await f.query("insert into movimientos_inventario(empresa_id,sucursal_id,producto_id,lote_id,tipo,cantidad,costo_unitario,usuario_id) values($1,$2,$3,$4,'INVENTARIO_INICIAL',27,16.78,$5)",[ids.empresaA,ids.sucursalA,ids.productoA,lot.id,ids.usuarioA]);
+ await f.query("insert into precios_producto(producto_id,sucursal_id,tipo,factor_unidades,precio_venta) values($1,$2,'UNIDAD',1,6)",[ids.productoA,ids.sucursalA]);
+ await f.query("insert into lotes(producto_id,sucursal_id,numero_lote,cantidad_inicial,cantidad_disponible,costo_unitario,valor_base_costos) values($1,$2,'OTHER',9,9,2,0)",[ids.productoA,ids.sucursalA2]);
+ const other=(await f.query('select * from lotes where sucursal_id<>$1 order by id',[ids.sucursalA])).rows;
+ const backup={scope:{ruc:'20606624043',sucursal:'BOTICA BELEN',empresa_id:ids.empresaA,sucursal_id:ids.sucursalA,usuario_id:ids.usuarioA},product:normalize((await f.query('select * from productos where id=$1',[ids.productoA])).rows[0]),lots,movements:normalize((await f.query('select * from movimientos_inventario where empresa_id=$1 and producto_id=$2 and sucursal_id=$3 order by created_at,id',[ids.empresaA,ids.productoA,ids.sucursalA])).rows),prices:normalize((await f.query('select * from precios_producto where producto_id=$1 and (sucursal_id=$2 or sucursal_id is null) order by id',[ids.productoA,ids.sucursalA])).rows),saleDetails:[]};
+ const db={query:f.query};const reference=randomUUID();
+ const dry=await repairSildexBelen(db,backup,{reference});assert.equal(dry.applied,false);assert.deepEqual(normalize((await f.query('select * from lotes where id=$1',[lot.id])).rows),lots);assert.equal((await f.query('select count(*)::int n from movimientos_inventario where producto_id=$1',[ids.productoA])).rows[0].n,1);
+ const result=await repairSildexBelen(db,backup,{apply:true,reference});assert.equal(result.applied,true);assert.equal(Number(result.newValue),37.8);
+ const after=(await f.query('select cantidad_disponible,costo_unitario,valor_base_costos from lotes where id=$1',[lot.id])).rows[0];assert.equal(Number(after.cantidad_disponible),27);assert.equal(Number(after.costo_unitario),1.4);assert.equal(Number(after.valor_base_costos),0);
+ assert.deepEqual((await f.query('select * from lotes where sucursal_id<>$1 order by id',[ids.sucursalA])).rows,other);
+ assert.equal(Number((await f.query('select sum(cantidad*costo_unitario) v,sum(cantidad) q from movimientos_inventario where producto_id=$1',[ids.productoA])).rows[0].v),37.8);
+ assert.equal((await f.query('select count(*)::int n from compras')).rows[0].n,0);assert.equal((await f.query('select count(*)::int n from ventas')).rows[0].n,0);
+ await assert.rejects(repairSildexBelen(db,backup,{apply:true,reference}),/changed since backup/);
+ assert.equal((await f.query("select count(*)::int n from auditoria where accion='CORREGIR_COSTO_SILDEX_BELEN'")).rows[0].n,1);
+});

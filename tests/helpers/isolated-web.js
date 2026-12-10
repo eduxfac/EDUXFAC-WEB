@@ -59,7 +59,7 @@ export async function createFixture(){
  async function login(letter,extra={}){return request('/api/auth/login',{method:'POST',body:{usuario:'admin',password:PASSWORD,empresa_codigo:'EMPRESA-'+letter,...extra}});}
  const tokenA=(await login('A')).data.token,tokenB=(await login('B')).data.token;
  if(!tokenA||!tokenB)throw Error('Falló login de las fixtures');
- const {createWebApiClient}=await import(pathToFileURL(path.resolve(root,'../../../PANEL EDUXFAC/01_TRABAJO_ACTUAL/PANEL_EDUXFAC_ACTUAL/server/web-api-client.mjs')));
+ const {createWebApiClient}=await import(pathToFileURL(path.resolve(root,'../EDUXFAC-PANEL/server/web-api-client.mjs')));
  const panel=createWebApiClient({environment:{NODE_ENV:'test',PANEL_WEB_SERVICE_BASE_URL:base,PANEL_WEB_SERVICE_SECRET:TEST_SERVICE,PANEL_WEB_SERVICE_ISSUER:'panel-test',PANEL_WEB_SERVICE_AUDIENCE:'web-admin-test'}});
  async function snapshotB(){return (await query(`select json_build_object('empresa',(select to_jsonb(e) from empresas e where id=$1),'acceso',(select to_jsonb(a) from empresa_acceso a where empresa_id=$1),'productos',(select jsonb_agg(p) from productos p where empresa_id=$1),'usuarios',(select jsonb_agg(u) from usuarios u where empresa_id=$1),'solicitud',(select to_jsonb(s) from solicitudes_internas s where id=$2),'detalles',(select jsonb_agg(d) from solicitud_interna_detalles d where solicitud_id=$2),'lotes',(select jsonb_agg(l) from lotes l join productos p on p.id=l.producto_id where p.empresa_id=$1)) data`,[ids.empresaB,ids.solicitudB])).rows[0].data;}
  return {db,query,request,login,tokenA,tokenB,panel,snapshotB,close:async()=>{await new Promise(resolve=>server.close(resolve));await db.close();}};

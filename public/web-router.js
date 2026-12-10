@@ -1,5 +1,5 @@
 (()=>{
- const paths={dashboard:'/inicio',sales:'/ventas',productsAdmin:'/productos',inventory:'/inventario',purchases:'/compras',suppliers:'/proveedores',customers:'/clientes',cash:'/caja',alerts:'/alertas',replenishment:'/requerimientos',transfers:'/transferencias',reports:'/reportes',usersAdmin:'/usuarios',sunat:'/sunat',settings:'/configuracion'};
+ const paths={dashboard:'/inicio',sales:'/ventas',productsAdmin:'/productos',services:'/servicios',inventory:'/inventario',purchases:'/compras',suppliers:'/proveedores',customers:'/clientes',cash:'/caja',alerts:'/alertas',replenishment:'/requerimientos',transfers:'/transferencias',reports:'/reportes',usersAdmin:'/usuarios',sunat:'/sunat',settings:'/configuracion'};
  function resolve(pathname){
   const path=pathname.replace(/\/+$/,'')||'/';
   if(path==='/'||path==='/index.html')return 'dashboard';

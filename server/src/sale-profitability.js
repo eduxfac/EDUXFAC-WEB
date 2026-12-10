@@ -21,9 +21,9 @@ export async function assertSaleProfitability(db,saleId,empresaId){
      (select l.costo_unitario from lotes l where l.id=vd.lote_id and l.producto_id=vd.producto_id and l.sucursal_id=v.sucursal_id and l.costo_unitario>0 and (l.numero_lote is not null or l.cantidad_disponible>=0)),
      coalesce(
      (select cd.costo_unitario from lotes actual join compra_detalles cd on cd.id=actual.compra_detalle_id
-       join compras purchase on purchase.id=cd.compra_id
+       join compras purchase on purchase.anulada_at is null and purchase.id=cd.compra_id
        where actual.id=vd.lote_id and cd.producto_id=vd.producto_id and purchase.empresa_id=v.empresa_id and purchase.sucursal_id=v.sucursal_id limit 1),
-     (select cd.costo_unitario from compra_detalles cd join compras purchase on purchase.id=cd.compra_id
+     (select cd.costo_unitario from compra_detalles cd join compras purchase on purchase.anulada_at is null and purchase.id=cd.compra_id
        where cd.producto_id=vd.producto_id and purchase.empresa_id=v.empresa_id and purchase.sucursal_id=v.sucursal_id
        and purchase.created_at<=v.created_at order by purchase.fecha desc,purchase.created_at desc,cd.id desc limit 1),
      (select mi.costo_unitario from movimientos_inventario mi where mi.producto_id=vd.producto_id and mi.empresa_id=v.empresa_id
@@ -33,7 +33,7 @@ export async function assertSaleProfitability(db,saleId,empresaId){
        and l.costo_unitario>0 order by case when l.numero_lote='AJUSTE-EXCEL' then 1 else 0 end,l.id desc limit 1)
     )) coste_base
    from venta_detalles vd join ventas v on v.id=vd.venta_id join productos p on p.id=vd.producto_id and p.empresa_id=v.empresa_id
-   where vd.venta_id=$1 and v.empresa_id=$2
+   where vd.venta_id=$1 and v.empresa_id=$2 and p.tipo_item='PRODUCTO'
   ), persisted as (
    update venta_detalles target set costo_snapshot=case when priced.costo_snapshot>0 then priced.costo_snapshot else priced.coste_base*priced.factor_unidades end
    from priced where target.id=priced.id and priced.coste_base is not null returning target.id

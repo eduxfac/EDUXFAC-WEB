@@ -15,10 +15,22 @@
  }catch(err){message(err.message);}finally{b.disabled=false;}});
  }catch(err){message(err.message);}}
  let posRevision=0;
- async function updatePos(branch){const revision=++posRevision;const buttons=[...document.querySelectorAll('.sale-doc-btn')];for(const b of buttons)if(['FACTURA','BOLETA','NOTA DE CREDITO'].includes(b.dataset.saleDoc)){b.disabled=true;b.title='Consultando comprobantes permitidos de la sucursal';}
-  try{const cfg=await api('/api/sunat/config?sucursal_id='+encodeURIComponent(branch));if(revision!==posRevision)return;const allowed=cfg.comprobantes_habilitados||['01','03','07','08'];for(const b of buttons){const type={FACTURA:'01',BOLETA:'03','NOTA DE CREDITO':'07'}[b.dataset.saleDoc];if(!type)continue;if(type==='07'){b.disabled=true;b.title='Emite notas desde SUNAT sobre un comprobante aceptado';continue;}b.disabled=cfg.habilitado!==true||!allowed.includes(type);b.title=b.disabled?'Deshabilitado por el administrador para esta sucursal':'';}}catch{if(revision!==posRevision)return;for(const b of buttons)if(['FACTURA','BOLETA','NOTA DE CREDITO'].includes(b.dataset.saleDoc)){b.disabled=true;b.title='No se pudo verificar la configuración de esta sucursal';}}
+ async function updatePos(branch){const revision=++posRevision;const buttons=[...document.querySelectorAll('.sale-doc-btn'),...(document.getElementById('saleDocumentSelect')?.options||[])];const doc=b=>b.dataset?.saleDoc||b.value;for(const b of buttons)if(['FACTURA','BOLETA','NOTA DE CREDITO'].includes(doc(b))){b.disabled=true;b.title='Consultando comprobantes permitidos de la sucursal';}
+  try{const cfg=await api('/api/sunat/config?sucursal_id='+encodeURIComponent(branch));if(revision!==posRevision)return;const allowed=cfg.comprobantes_habilitados||['01','03','07','08'];for(const b of buttons){const type={FACTURA:'01',BOLETA:'03','NOTA DE CREDITO':'07'}[doc(b)];if(!type)continue;if(type==='07'){b.disabled=true;b.title='Emite notas desde SUNAT sobre un comprobante aceptado';continue;}b.disabled=cfg.habilitado!==true||!allowed.includes(type);b.title=b.disabled?'Deshabilitado por el administrador para esta sucursal':'';}}catch{if(revision!==posRevision)return;for(const b of buttons)if(['FACTURA','BOLETA','NOTA DE CREDITO'].includes(doc(b))){b.disabled=true;b.title='No se pudo verificar la configuración de esta sucursal';}}
  }
- window.eduxfacSunat={load,updatePos,receipt(job){const status=document.getElementById('cpeReceiptStatus');if(status){status.hidden=!job;if(job)status.textContent='SUNAT: '+job.estado;}
-  for(const [control,kind,label]of [['cpeReceipt','ticket','Ticket SUNAT 80 mm'],['cpeReceiptA4','pdf','PDF SUNAT A4']]){const button=document.getElementById(control);if(!button)continue;button.hidden=!job;if(!job)continue;button.textContent=label;button.onclick=async()=>{button.disabled=true;try{let id=job.documento_id;if(!id){const doc=await api('/api/sunat/outbox/'+job.id+'/sign',{});id=doc.id;job.documento_id=id;if(status)status.textContent='SUNAT: '+doc.state;}await api('/api/sunat/documents/'+id+'/files/'+kind,undefined,true);}catch(e){if(status)status.textContent=e.message;}finally{button.disabled=false;}};}
+ async function signedReceipt(job){
+  if(!job.documento_id||['PENDIENTE','PREPARADO','ERROR'].includes(job.estado)){
+   const doc=await api('/api/sunat/outbox/'+job.id+'/sign',{});job.documento_id=doc.id;job.estado=doc.state;
+  }
+  return job.documento_id;
+ }
+ async function printData(job){
+  if(!job)return null;
+  const id=await signedReceipt(job),data=await api('/api/sunat/documents/'+id+'/print-data');
+  if(data.id!==id||!data.xml_hash||!/^data:image\/svg\+xml;base64,[A-Za-z0-9+/=]+$/.test(data.qr_image||''))throw Error('No se pudo obtener el QR SUNAT del comprobante.');
+  return data;
+ }
+ window.eduxfacSunat={load,updatePos,printData,receipt(job){const status=document.getElementById('cpeReceiptStatus');if(status){status.hidden=!job;if(job)status.textContent='SUNAT: '+job.estado;}
+  for(const [control,kind,label]of [['cpeReceipt','ticket','Ticket SUNAT 80 mm'],['cpeReceiptA4','pdf','PDF SUNAT A4']]){const button=document.getElementById(control);if(!button)continue;button.hidden=!job;if(!job)continue;button.textContent=label;button.onclick=async()=>{button.disabled=true;try{const id=await signedReceipt(job);if(status)status.textContent='SUNAT: '+job.estado;await api('/api/sunat/documents/'+id+'/files/'+kind,undefined,true);}catch(e){if(status)status.textContent=e.message;}finally{button.disabled=false;}};}
  }};
 })();

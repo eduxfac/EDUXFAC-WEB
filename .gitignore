@@ -28,3 +28,4 @@ runtime/
 # Temporales y caches
 *.tmp
 *.cache
+tests/.native-catalog/
