@@ -742,6 +742,7 @@ app.get('/api/admin/products', requireAuth, async (req,res)=>{
   const {rows}=await pool.query(`
     select p.id,p.codigo_interno,p.codigo_barras,p.nombre,p.principio_activo,p.concentracion,p.presentacion,p.unidad_medida,p.tipo_afectacion_igv,
            ps.stock_minimo,ps.stock_maximo,p.requiere_lote,ps.activo,p.categoria_id,c.nombre categoria,p.laboratorio_id,l.nombre laboratorio,
+           coalesce((select sum(lot.cantidad_disponible) from lotes lot where lot.producto_id=p.id and lot.sucursal_id=$4),0)::numeric(14,3) stock,
            coalesce((select pp.precio_venta from precios_producto pp where pp.producto_id=p.id and pp.vigente_hasta is null and (pp.sucursal_id=$4 or pp.sucursal_id is null) and pp.factor_unidades=1 order by pp.sucursal_id nulls last,pp.vigente_desde desc limit 1),0)::numeric(14,2) precio,
            coalesce((select jsonb_agg(jsonb_build_object('id',pp.id,'tipo',pp.tipo,'factor_unidades',pp.factor_unidades,'precio_venta',pp.precio_venta) order by pp.factor_unidades,pp.tipo)
              from precios_producto pp where pp.producto_id=p.id and (pp.sucursal_id=$4 or (pp.sucursal_id is null and not exists(select 1 from precios_producto local where local.producto_id=p.id and local.sucursal_id=$4 and local.vigente_hasta is null and local.tipo=pp.tipo and local.factor_unidades=pp.factor_unidades))) and pp.vigente_hasta is null and pp.factor_unidades>1),'[]'::jsonb) equivalencias
