@@ -6,7 +6,7 @@ import vm from 'node:vm';
 
 test('Product results put stock between product and price and display zero and fractions',async()=>{
  const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
- const source=html.match(/async function loadAdminProducts\(\)[^\n]+/)[0];
+ const source=html.slice(html.indexOf('let adminProductSearchRequest='),html.indexOf('async function toggleProductStatus'));
  const elements=Object.fromEntries(['paSearch','paRows','paListWrap','paListHint'].map(id=>[id,{value:'test',classList:{add(){},remove(){}}}]));
  let products=[{id:'test',nombre:'Test',stock:11.125,precio:5,stock_minimo:1}];
  const ctx=vm.createContext({masterProducts:[],state:{branchId:'branch'},$:id=>elements[id],api:async()=>products,esc:s=>s??'',money:n=>'S/ '+n,document:{querySelectorAll:()=>[]}});
