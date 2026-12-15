@@ -1,4 +1,5 @@
 import {salesDocumentFilter} from './sales-document-filter.js';
+import {registerPurchaseCostEdit} from './purchase-cost-edit.js';
 import {detailedItem,insertDetailedItem,saleConceptJoin} from './detailed-items.js';
 import {registerPurchaseCancellation} from './purchase-cancellation.js';
 import {registerServices,saleServices,insertServiceDetail} from './services.js';
@@ -684,6 +685,7 @@ app.get('/api/dashboard', requireAuth, async (req, res) => {
 });
 
 
+registerPurchaseCostEdit(app,{requireAuth,tx});
 // ===== v5: Maestros administrables e inventario avanzado =====
 async function requireAnyBranchRole(db,user,allowed=['Administrador'],allowDelegation=true) {
   const q=await db.query(`select r.nombre from usuario_sucursal us join roles r on r.id=us.rol_id join sucursales s on s.id=us.sucursal_id where us.usuario_id=$1 and s.empresa_id=$2 and s.activo=true`,[user.sub,user.empresa_id]);
