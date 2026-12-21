@@ -43,6 +43,7 @@ import { readReportDocument } from './report-document.js';
 import { linkProduct, inventoryWorkbook } from './branch-catalog.js';
 import { registerInitialInventory } from './initial-inventory.js';
 import { inventorySummary, countWorkbook, countPlan } from './inventory-count.js';
+import {manualStockPlan} from './manual-stock-plan.js';
 import {previewStockCount} from './stock-count-preview.js';
 import { registerPurchaseRequirements,lowStockCount } from './purchase-requirement.js';
 import { applyPositiveStockEntry } from './inventory-entry.js';
@@ -1333,33 +1334,12 @@ app.post('/api/inventory/set-stock', requireAuth, async (req,res)=>{
     const result=await tx(async c=>{
       const prod=await c.query(`select id,nombre from productos where id=$1 and empresa_id=$2 and activo=true`,[producto_id,req.user.empresa_id]);
       if(!prod.rows[0])throw new Error('Producto no encontrado.');
-      const lots=await c.query(`select id,numero_lote,fecha_vencimiento,costo_unitario,cantidad_disponible from lotes where producto_id=$1 and sucursal_id=$2 order by fecha_vencimiento asc nulls last,id for update`,[producto_id,sucursal_id]);
-      const current=lots.rows.reduce((sum,l)=>sum+Number(l.cantidad_disponible),0);
-      const diff=Number((target-current).toFixed(3));
-      if(Math.abs(diff)<0.0001)return {producto_id,stock_anterior:current,stock_nuevo:target,diferencia:0};
-
-      if(diff>0){
-        let manual=lots.rows.find(l=>l.numero_lote==='AJUSTE-MANUAL');
-        if(!manual){
-          const q=await c.query(`insert into lotes(producto_id,sucursal_id,numero_lote,fecha_vencimiento,costo_unitario,cantidad_inicial,cantidad_disponible) values($1,$2,'AJUSTE-MANUAL',null,0,0,0) on conflict(producto_id,sucursal_id,numero_lote) do update set numero_lote=excluded.numero_lote returning id,numero_lote,costo_unitario,cantidad_disponible`,[producto_id,sucursal_id]);
-          manual=q.rows[0];
-        }
-        const a=await c.query(`insert into ajustes_inventario(empresa_id,sucursal_id,producto_id,lote_id,diferencia,motivo,usuario_id) values($1,$2,$3,$4,$5,$6,$7) returning id`,[req.user.empresa_id,sucursal_id,producto_id,manual.id,diff,reason,req.user.sub]);
-        await applyPositiveStockEntry(c,{empresaId:req.user.empresa_id,sucursalId:sucursal_id,productoId:producto_id,loteId:manual.id,cantidad:diff,costoUnitario:manual.costo_unitario||0,tipo:'AJUSTE',referenciaTipo:'AJUSTE',referenciaId:a.rows[0].id,usuarioId:req.user.sub,increaseInitial:true});
-      }else{
-        let remaining=Math.abs(diff);
-        for(const lot of lots.rows){
-          if(remaining<=0)break;
-          const available=Number(lot.cantidad_disponible);
-          if(available<=0)continue;
-          const take=Math.min(remaining,available);
-          await c.query(`update lotes set cantidad_disponible=cantidad_disponible-$2 where id=$1`,[lot.id,take]);
-          const a=await c.query(`insert into ajustes_inventario(empresa_id,sucursal_id,producto_id,lote_id,diferencia,motivo,usuario_id) values($1,$2,$3,$4,$5,$6,$7) returning id`,[req.user.empresa_id,sucursal_id,producto_id,lot.id,-take,reason,req.user.sub]);
-          await c.query(`insert into movimientos_inventario(empresa_id,sucursal_id,producto_id,lote_id,tipo,cantidad,costo_unitario,referencia_tipo,referencia_id,usuario_id) values($1,$2,$3,$4,'AJUSTE',$5,$6,'AJUSTE',$7,$8)`,[req.user.empresa_id,sucursal_id,producto_id,lot.id,-take,lot.costo_unitario||0,a.rows[0].id,req.user.sub]);
-          remaining=Number((remaining-take).toFixed(3));
-        }
-        if(remaining>0.0001)throw new Error('No se pudo reducir el stock hasta el valor solicitado.');
-      }
+      const linked=await c.query(`select 1 from producto_sucursal where producto_id=$1 and sucursal_id=$2 and activo for update`,[producto_id,sucursal_id]);
+      if(!linked.rowCount)throw new Error('Producto no vinculado o inactivo en esta sucursal.');
+      const adjusted=await applyStockOnlyTarget(c,req.user,sucursal_id,{id:producto_id},target,reason,undefined,
+        {planner:manualStockPlan,tipo:'AJUSTE',referenciaTipo:'AJUSTE'});
+      const {stock_anterior:current,diferencia:diff}=adjusted;
+      if(!diff)return {producto_id,...adjusted};
       await writeAudit(c,req.user,'AJUSTAR_STOCK_TOTAL','productos',producto_id,{stock_anterior:current,stock_nuevo:target,diferencia:diff,motivo:reason,sucursal_id});
       return {producto_id,stock_anterior:current,stock_nuevo:target,diferencia:diff};
     });
@@ -1599,9 +1579,9 @@ async function currentProductStock(db,productId,branchId,lock=false){
   const q=await db.query(`select id,numero_lote,fecha_vencimiento::text fecha_vencimiento,costo_unitario,cantidad_inicial,cantidad_disponible from lotes where producto_id=$1 and sucursal_id=$2 order by id${suffix}`,[productId,branchId]);
   return {lots:q.rows,total:q.rows.reduce((s,l)=>s+Number(l.cantidad_disponible||0),0)};
 }
-async function applyStockOnlyTarget(c,user,branchId,product,target,reason,baseline){
+async function applyStockOnlyTarget(c,user,branchId,product,target,reason,baseline,{planner=countPlan,tipo='AJUSTE_EXCEL_STOCK',referenciaTipo='CONTEO_FISICO'}={}){
   const inv=await currentProductStock(c,product.id,branchId,true);
-  const plan=await countPlan(c,product.id,branchId,inv,target,baseline);
+  const plan=await planner(c,product.id,branchId,inv,target,baseline===undefined?inv.total:baseline);
   if(plan.diff===0)return {stock_anterior:inv.total,stock_nuevo:target,diferencia:0,movimientos:0};
   for(const allocation of plan.allocations){
     let lot=allocation.lot;
@@ -1613,8 +1593,8 @@ async function applyStockOnlyTarget(c,user,branchId,product,target,reason,baseli
     }
     const quantity=allocation.quantity;
     const a=await c.query(`insert into ajustes_inventario(empresa_id,sucursal_id,producto_id,lote_id,diferencia,motivo,usuario_id) values($1,$2,$3,$4,$5,$6,$7) returning id`,[user.empresa_id,branchId,product.id,lot.id,quantity,reason+(lot.numero_lote===null?' / STOCK SIN LOTE':''),user.sub]);
-    if(quantity>0)await applyPositiveStockEntry(c,{empresaId:user.empresa_id,sucursalId:branchId,productoId:product.id,loteId:lot.id,cantidad:quantity,costoUnitario:lot.costo_unitario,tipo:'AJUSTE_EXCEL_STOCK',referenciaTipo:'CONTEO_FISICO',referenciaId:a.rows[0].id,usuarioId:user.sub});
-    else{const updated=await c.query('update lotes set cantidad_disponible=cantidad_disponible+$2 where id=$1 and producto_id=$3 and sucursal_id=$4 and cantidad_disponible+$2>=0 returning id',[lot.id,quantity,product.id,branchId]);if(updated.rowCount!==1)throw new Error('El saldo cambió o no pertenece al producto y sucursal seleccionados.');await c.query(`insert into movimientos_inventario(empresa_id,sucursal_id,producto_id,lote_id,tipo,cantidad,costo_unitario,referencia_tipo,referencia_id,usuario_id) values($1,$2,$3,$4,'AJUSTE_EXCEL_STOCK',$5,$6,'CONTEO_FISICO',$7,$8)`,[user.empresa_id,branchId,product.id,lot.id,quantity,lot.costo_unitario,a.rows[0].id,user.sub]);}
+    if(quantity>0)await applyPositiveStockEntry(c,{empresaId:user.empresa_id,sucursalId:branchId,productoId:product.id,loteId:lot.id,cantidad:quantity,costoUnitario:lot.costo_unitario,tipo,referenciaTipo,referenciaId:a.rows[0].id,usuarioId:user.sub});
+    else{const updated=await c.query('update lotes set cantidad_disponible=cantidad_disponible+$2 where id=$1 and producto_id=$3 and sucursal_id=$4 and cantidad_disponible+$2>=0 returning id',[lot.id,quantity,product.id,branchId]);if(updated.rowCount!==1)throw new Error('El saldo cambió o no pertenece al producto y sucursal seleccionados.');await c.query(`insert into movimientos_inventario(empresa_id,sucursal_id,producto_id,lote_id,tipo,cantidad,costo_unitario,referencia_tipo,referencia_id,usuario_id) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,[user.empresa_id,branchId,product.id,lot.id,tipo,quantity,lot.costo_unitario,referenciaTipo,a.rows[0].id,user.sub]);}
   }
   const final=(await c.query('select coalesce(sum(cantidad_disponible),0)=$3::numeric exacto from lotes where producto_id=$1 and sucursal_id=$2',[product.id,branchId,target])).rows[0];
   if(!final.exacto)throw new Error('El stock final no coincide con el conteo físico. Se cancela el archivo.');
