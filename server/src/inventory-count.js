@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import {addCountPrintSheet} from './inventory-count-print.js';
 
 const stockQuery = `select p.id,p.codigo_interno,p.codigo_barras,p.nombre,ps.stock_minimo,
   coalesce(sum(l.cantidad_disponible),0) stock,
@@ -152,6 +153,8 @@ export async function countWorkbook(db, company, branch, {showFinancials=true}={
  info.columns=[{width:25},{width:115}];info.getColumn(2).alignment={wrapText:true,vertical:'top'};
  info.getRows(5,14).forEach(r=>r.height=32);
  if(!showFinancials){ws.spliceColumns(8,5);ws.autoFilter='A1:H'+lastDataRow;info.spliceRows(9,info.rowCount-8);info.addRow(['Privacidad','Conteo sin costos ni valores: cantidades y Observaciones. Solo Stock físico se importa; Observaciones queda en el archivo. Vacío = omitir; cero = cero.']);}
+ info.addRow(['Impresión','La hoja IMPRESION resume las filas con Stock físico. Complete responsable, fechas, sobrantes de cuaderno, descuentos y conclusiones antes de imprimir. Estos campos no se importan ni cambian existencias.']);
+ await addCountPrintSheet(wb,rows,name,{showFinancials});
  return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
