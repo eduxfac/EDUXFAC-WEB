@@ -18,9 +18,12 @@ test('Excel printing sheet: printable summary, editable fields and unchanged imp
  const print=wb.getWorksheet('IMPRESION'),source=wb.worksheets[0];
  assert.deepEqual(wb.worksheets.map(s=>s.name),['Conteo físico','Información','IMPRESION']);
  assert.equal(print.pageSetup.paperSize,undefined);assert.equal(print.pageSetup.orientation,'portrait');
- assert.equal(print.pageSetup.printArea,'B2:E72');assert.equal(print.pageSetup.scale,100);assert.equal(print.pageSetup.fitToHeight,0);
- assert.equal(print.pageSetup.fitToPage,false);assert.equal(print.pageSetup.usePrinterDefaults,true);
- assert.equal(print.getCell('B21').font.size,12);assert.equal(print.getCell('D21').font.size,14);
+ assert.equal(print.pageSetup.printArea,'B2:E72');assert.equal(print.pageSetup.fitToWidth,1);assert.equal(print.pageSetup.fitToHeight,1);
+ assert.equal(print.pageSetup.fitToPage,true);assert.equal(print.pageSetup.usePrinterDefaults,true);
+ assert.equal(print.getCell('B21').font.size,12);assert.equal(print.getCell('D21').font.size,15);
+ for(let r=2;r<=72;r++)for(let c=2;c<=5;c++)assert.equal(print.getCell(r,c).font.bold,true,`Bold ${r}:${c}`);
+ const height=Array.from({length:71},(_,i)=>print.getRow(i+2).height).reduce((sum,h)=>sum+h,0);
+ assert.ok(height<970,'Compact receipt should need only modest vertical scaling on 80 x 297 mm');
  assert.equal(print.views[0].showGridLines,false);
  for(const address of ['B14','B18','D18','D23','B35','D35','B42','B54','B61','B68'])assert.equal(print.getCell(address).protection.locked,false,address);
  for(const address of ['D21','D22','D24','D25','D39'])assert.notEqual(print.getCell(address).protection?.locked,false,address);
