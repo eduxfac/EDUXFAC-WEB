@@ -1,5 +1,6 @@
 import {salesDocumentFilter} from './sales-document-filter.js';
 import {registerPurchaseCostEdit} from './purchase-cost-edit.js';
+import {latestPurchaseCostCtes} from './latest-purchase-cost.js';
 import {detailedItem,insertDetailedItem,saleConceptJoin} from './detailed-items.js';
 import {registerPurchaseCancellation} from './purchase-cancellation.js';
 import {registerServices,saleServices,insertServiceDetail} from './services.js';
@@ -262,16 +263,16 @@ app.get(['/api/products','/api/purchases/products'], requireAuth, async (req, re
         and ($3='' or p.nombre ilike '%'||$3||'%' or p.codigo_interno ilike '%'||$3||'%' or coalesce(p.codigo_anterior,'') ilike '%'||$3||'%' or coalesce(p.codigo_barras,'') ilike '%'||$3||'%' or ($5::boolean and translate(coalesce(p.principio_activo,''),'ÁÉÍÓÚÜÑ','áéíóúüñ') ilike '%'||translate($3::text,'ÁÉÍÓÚÜÑ','áéíóúüñ')||'%'))
       order by search_priority,p.nombre,p.id
       limit $4 offset $6
-    )
+    ), inventory as (select id from matching_products), ${latestPurchaseCostCtes}
     select p.id,p.codigo_interno,p.codigo_anterior,p.codigo_barras,p.nombre,coalesce((select ps.stock_minimo from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2),p.stock_minimo) stock_minimo,p.presentacion,p.unidad_medida,
             lab.nombre laboratorio,
             coalesce((select pp.precio_venta from precios_producto pp where pp.producto_id=p.id and (pp.sucursal_id=$2 or pp.sucursal_id is null) and pp.vigente_hasta is null and pp.factor_unidades=1 order by pp.sucursal_id nulls last,pp.vigente_desde desc,pp.id desc limit 1),0)::numeric(14,2) precio,
-            coalesce((select cd.costo_unitario from compra_detalles cd join compras c on c.anulada_at is null and c.id=cd.compra_id where cd.producto_id=p.id and c.sucursal_id=$2 order by c.created_at desc, cd.id desc limit 1),
-                     (select l2.costo_unitario from lotes l2 where l2.producto_id=p.id and l2.sucursal_id=$2 and l2.costo_unitario>0 order by l2.fecha_vencimiento desc nulls last, l2.id desc limit 1),0)::numeric(18,8) costo_compra,
+            coalesce(lc.costo_unitario,0)::numeric(18,8) costo_compra,
             coalesce(l.stock,0)::numeric(14,3) stock,
             l.fecha_vencimiento fecha_vencimiento,
             exists(select 1 from precios_producto pe where pe.producto_id=p.id and pe.vigente_hasta is null and (pe.sucursal_id=$2 or pe.sucursal_id is null) and pe.factor_unidades>1) has_equivalencias
        from matching_products p
+       left join latest_cost lc on lc.producto_id=p.id
        left join laboratorios lab on lab.id=p.laboratorio_id
        left join lateral (
          select sum(lot.cantidad_disponible) stock,
