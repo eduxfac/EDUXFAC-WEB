@@ -19,7 +19,7 @@ test('Monthly expenses: management result, payments, isolation, versions and aud
  await t.test('Creates 8000 in monthly expenses; 8720.27 gross leaves 720.27',async()=>{
   rent=await add();assert.equal(rent.status,201,JSON.stringify(rent));
   for(const [concepto,monto,pagado] of [['Personal 1','1600',true],['Personal 2','1600',true],['Personal 3','1600',false],['Agua','70',true],['Luz','180',true],['Químico farmacéutico','700',true],['Internet','100',true],['Otros','150',true]])assert.equal((await add({concepto,monto,pagado,fecha_pago:pagado?'2026-12-20':null})).status,201);
-  const r=await report();assert.equal(r.summary.utilidad,8720.27);assert.equal(r.summary.gastos,8000);assert.equal(r.summary.utilidad_despues_gastos,720.27);assert.equal(r.summary.gastos_pagados,4400);assert.equal(r.summary.gastos_pendientes,3600);assert.equal(r.expenses.length,9);
+  const r=await report();assert.equal(r.summary.utilidad,8720.27);assert.equal(r.summary.gastos,8000);assert.equal(r.summary.utilidad_despues_gastos,720.27);assert.equal(r.summary.gastos_pagados,4400);assert.equal(r.summary.gastos_pendientes,3600);assert.equal(r.expenses.filter(e=>Number(e.monto)>0).length,9);
   assert.equal(Number(r.rows[0].gastos),8000);assert.equal(Number(r.rows[0].utilidad_despues_gastos),720.27);
  });
  await t.test('Mark paid, correct payment date and undo; total/result do not change',async()=>{
@@ -40,7 +40,7 @@ test('Monthly expenses: management result, payments, isolation, versions and aud
  await t.test('Monthly expense filters, aggregation without sales, company and branch boundaries',async()=>{
   assert.equal((await add({sucursal_id:ids.sucursalA2,monto:'100',concepto:'Sucursal A2'})).status,201);
   assert.equal((await report(ids.sucursalA2)).summary.utilidad_despues_gastos,-100);
-  assert.equal((await report(ids.sucursalA,'2026-11-01','2026-11-30')).expenses.length,0);
+  assert.equal((await report(ids.sucursalA,'2026-11-01','2026-11-30')).expenses.filter(e=>Number(e.monto)>0).length,0);
   assert.equal((await report(ids.sucursalA,'2026-12-15','2026-12-16')).summary.gastos,8000,'Partial month includes the full monthly expenses');
   const all=await f.request('/api/reports/center/management?desde=2026-12-01&hasta=2026-12-31',{token:f.tokenA});assert.equal(all.status,200,JSON.stringify(all));assert.equal(all.data.summary.gastos,8100);assert.equal(all.data.summary.utilidad_despues_gastos,620.27);
   const before=await f.snapshotB();

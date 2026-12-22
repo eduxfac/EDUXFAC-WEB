@@ -1,4 +1,6 @@
 #managementExpenses[hidden],#expenseModal[hidden]{display:none!important}
+#expenseDetail[hidden]{display:none!important}
+#expenseDetail tfoot th{padding:14px 12px;background:#eaf3fc;color:#12365b;font-size:16px}
 #managementExpenses{margin:16px 0;color:#12365b}
 .expense-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
 .expense-kpi{border:1px solid #c6d9ef;border-top:4px solid #0878f9;border-radius:14px;padding:18px;background:#f0f7ff}
