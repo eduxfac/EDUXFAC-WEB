@@ -88,7 +88,7 @@ export async function addCountPrintSheet(wb,rows,branchName,{showFinancials=true
   sheet.getCell('E16').dataValidation={type:'decimal',operator:'greaterThanOrEqual',formulae:[0],allowBlank:true,showErrorMessage:true,error:'Ingrese un importe no negativo.'};
   line(17,'Resultado',formula('E14-E15-E16'),{bold:true,fill:pale});
   line(18,'Valoración de mercadería',formula(`${source}!L${sourceTotal}`),{bold:true,fill:pale});
-  merge('B19:J20','Faltantes y sobrantes: precio de venta (H e I). Valoración: costo de referencia (L).',{fill:'FFF4F8FC'});
+  merge('B19:J20','Faltantes y sobrantes: precio de venta (H e I). Valoración: último costo registrado (L).',{fill:'FFF4F8FC'});
   sheet.getCell('B19').font={name:'Calibri',size:9,italic:true,color:{argb:navy}};
   merge('B21:J21',formula(`IF(I${total}>0,"Valoración parcial: hay productos contados sin costo registrado.","")`,''));
   sheet.getCell('B21').font={name:'Calibri',size:9,color:{argb:'FFAD5600'}};

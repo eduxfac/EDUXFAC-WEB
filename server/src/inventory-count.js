@@ -23,43 +23,36 @@ export async function inventorySummary(db, company, branch) {
 
 // The export is informational: no cost reconciliation or product/price updates.
 async function countExportRows(db,company,branch){
- const rows=(await db.query(`select inventory.*,
+ const rows=(await db.query(`with inventory as (${stockQuery}), cost_events as (
+   select cd.producto_id,cd.costo_unitario,c.created_at registered_at,cd.id,3 priority,'COMPRA' origen
+   from compra_detalles cd join compras c on c.id=cd.compra_id and c.anulada_at is null
+   join inventory i on i.id=cd.producto_id where c.empresa_id=$1 and c.sucursal_id=$2
+   union all
+   select mi.producto_id,mi.costo_unitario,mi.created_at,mi.id,2,mi.tipo
+   from movimientos_inventario mi join inventory i on i.id=mi.producto_id
+   where mi.empresa_id=$1 and mi.sucursal_id=$2 and mi.cantidad>0
+    and mi.tipo in ('COMPRA','INVENTARIO_INICIAL','IMPORTACION_EXCEL','TRANSFERENCIA_ENTRADA','REVALORIZACION_COSTO')
+    and (mi.costo_unitario>0 or mi.tipo='INVENTARIO_INICIAL')
+    and (mi.tipo<>'COMPRA' or not exists(select 1 from compras c where c.id=mi.referencia_id and c.empresa_id=$1 and c.anulada_at is not null))
+   union all
+   select l.producto_id,l.costo_unitario,null::timestamptz,l.id,1,'LOTE_SIN_FECHA'
+   from lotes l join inventory i on i.id=l.producto_id where l.sucursal_id=$2 and l.costo_unitario>0
+    and not exists(select 1 from compra_detalles cd join compras c on c.id=cd.compra_id where cd.id=l.compra_detalle_id and c.anulada_at is not null)
+  ), latest_cost as (
+   select distinct on (producto_id) producto_id,costo_unitario,origen,registered_at
+   from cost_events order by producto_id,registered_at desc nulls last,priority desc,id desc
+  ) select inventory.*,lc.costo_unitario ultimo_costo,lc.origen origen_costo,
    (select pp.precio_venta from precios_producto pp
      where pp.producto_id=inventory.id and (pp.sucursal_id=$2 or pp.sucursal_id is null)
        and pp.vigente_hasta is null and pp.factor_unidades=1
      order by pp.sucursal_id nulls last,pp.vigente_desde desc,pp.id desc limit 1) precio
-   from (${stockQuery}) inventory order by inventory.nombre,inventory.id`,[company,branch])).rows;
- const lots=(await db.query(`select l.id,l.producto_id,l.numero_lote,l.fecha_vencimiento::text fecha_vencimiento,
-    l.cantidad_disponible,l.costo_unitario,
-    (l.costo_unitario>0 or (l.costo_unitario=0 and (
-      exists(select 1 from compra_detalles cd join compras c on c.anulada_at is null and c.id=cd.compra_id
-        where cd.id=l.compra_detalle_id and cd.producto_id=l.producto_id
-          and c.empresa_id=$1 and c.sucursal_id=$2 and cd.costo_unitario=0)
-      or exists(select 1 from movimientos_inventario mi
-        where mi.empresa_id=$1 and mi.sucursal_id=$2 and mi.producto_id=l.producto_id and mi.lote_id=l.id
-          and mi.cantidad>0 and mi.tipo='INVENTARIO_INICIAL' and mi.costo_unitario=0)
-    ))) costo_verificable
-   from lotes l join productos p on p.id=l.producto_id
-   join producto_sucursal ps on ps.producto_id=p.id and ps.sucursal_id=l.sucursal_id
-   where p.tipo_item='PRODUCTO' and p.empresa_id=$1 and l.sucursal_id=$2 and ps.activo
-   order by l.producto_id,l.id`,[company,branch])).rows;
- const grouped=new Map();for(const lot of lots){if(!grouped.has(lot.producto_id))grouped.set(lot.producto_id,[]);grouped.get(lot.producto_id).push(lot);}
+   from inventory left join latest_cost lc on lc.producto_id=inventory.id
+   order by inventory.nombre,inventory.id`,[company,branch])).rows;
  for(const row of rows){
-  const balances=grouped.get(row.id)||[],stock=Number(row.stock),value=Number(row.valor);
-  row.costo_referencia=null;row.criterio_costo='Sin costo verificable; importación no toma costos del Excel.';
-  if(stock>0){
-   if(balances.filter(l=>Number(l.cantidad_disponible)!==0).every(l=>l.costo_verificable===true)&&value>=0){
-    row.costo_referencia=value/stock;
-    row.criterio_costo='Costo ponderado: valor actual de lotes / stock actual. Importes estimados; ajustes usan costos de sus lotes.';
-   }
-  }else{
-   // Reuse the EXISTING surplus allocation policy. No invented date or lot order.
-   const plan=await countPlan(db,row.id,branch,{lots:balances,total:stock},Math.max(0,stock)+1,stock);
-   if(plan.lot?.costo_verificable===true){
-    row.costo_referencia=Number(plan.lot.costo_unitario);
-    row.criterio_costo='Sin stock positivo: costo verificable del lote que recibiría un sobrante según la regla vigente.';
-   }
-  }
+  row.costo_referencia=row.ultimo_costo==null?null:Number(row.ultimo_costo);
+  row.criterio_costo=row.costo_referencia===null?'Sin costo registrado en esta sucursal.'
+   :row.origen_costo==='LOTE_SIN_FECHA'?'Costo disponible del lote; sin fecha de ingreso registrada. Se aplica a todo el stock físico.'
+   :'Último costo registrado en esta sucursal. Se aplica el mismo costo a todo el stock físico, sin promediar lotes.';
  }
  return rows;
 }
@@ -144,10 +137,10 @@ export async function countWorkbook(db, company, branch, {showFinancials=true,br
   ['Columnas automáticas','F: Falta; G: Sobra; H: Precio falta; I: Precio sobra; L: Valorizado. Excel recalcula; no digite estas columnas.'],
   ['Falta / Sobra','MAX(Stock sistema - Stock físico, 0) / MAX(Stock físico - Stock sistema, 0). Sin Stock físico, permanecen vacías.'],
   ['Importes','Precio falta = Falta × Precio venta (K); Precio sobra = Sobra × Precio venta (K); Valorizado = Stock físico × Costo (J). Redondeo monetario: 2 decimales.'],
-  ['Costo con varios lotes','Costo ponderado del stock actual: suma(stock de lote × costo de lote) / stock total. No es promedio simple.'],
-  ['Sin stock positivo','Se informa el costo verificable del lote destino que seleccionaría la regla vigente de sobrantes. Si no existe costo verificable, J y Valorizado quedan vacíos. H e I dependen del precio de venta K.'],
-  ['Costo no verificable','J vacío resaltado: revisar el costo en el sistema. No se inventan costos ni se recuperan automáticamente costos históricos para exportar.'],
-  ['Estimación','H e I muestran las diferencias a precio de venta. L estima el stock físico a costo de referencia. La valorización real del ajuste depende de los lotes asignados; el conteo conserva sus reglas vigentes.'],
+  ['Último costo','J muestra el último costo registrado del producto en esta sucursal: compras vigentes, inventario inicial, entradas valorizadas y correcciones de costo. Se aplica el mismo costo a todas las unidades, sin promediar lotes.'],
+  ['Sin stock positivo','Se mantiene el último costo registrado aunque el stock sea cero o negativo. Si solo hay un costo de lote sin fecha de ingreso, se usa como referencia y se indica en J.'],
+  ['Costo no registrado','J vacío resaltado: no existe costo disponible en esta sucursal. Los ajustes sin costo, ventas y devoluciones no reemplazan el último costo registrado. Un costo cero explícito de compra o inventario inicial se conserva.'],
+  ['Valorización','L = Stock físico × último costo de J. H e I mantienen las diferencias a precio de venta. El costo de referencia del Excel no modifica los costos ni la asignación de lotes de los ajustes.'],
   ['Precio venta','Precio vigente por unidad en la sucursal; en su defecto, precio general vigente del producto. Si K está vacío, H e I quedan vacíos. No se importan precios del Excel.'],
   ['Protección','Solo Stock físico y Observaciones están desbloqueados en las filas de productos. Los totales están protegidos. Observaciones queda en este archivo y no se importa al sistema. Aunque se altere J o K, la importación ignora esos valores.']]);
  info.columns=[{width:25},{width:115}];info.getColumn(2).alignment={wrapText:true,vertical:'top'};

@@ -71,7 +71,7 @@ test('Six-product workbook sample for recalculation and visual checks',async()=>
   ['P001','PARACETAMOL 500 MG',20,18,5],['P002','ALCOHOL 70 120 ML',10,15,4],
   ['P003','VITAMINA C 500 MG',30,20,3],['P004','GASAS ESTERILES',12,12,2],
   ['P005','JERINGA 5 ML',8,10,2],['P006','IBUPROFENO 400 MG',15,13,5]
- ].map(([codigo_interno,nombre,stock,physical,cost],i)=>({id:'P'+i,codigo_interno,nombre,stock,physical,valor:stock*cost,precio:cost*2,cost}));
+ ].map(([codigo_interno,nombre,stock,physical,cost],i)=>({id:'P'+i,codigo_interno,nombre,stock,physical,valor:stock*cost,precio:cost*2,cost,ultimo_costo:cost,origen_costo:'LOTE_SIN_FECHA'}));
  const lots=rows.map(p=>({id:p.id,producto_id:p.id,numero_lote:'REAL',cantidad_disponible:p.stock,costo_unitario:p.cost,costo_verificable:true}));
  const db={query:async sql=>{
   if(sql.includes('select inventory.*'))return{rows};

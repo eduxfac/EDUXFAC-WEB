@@ -2,6 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import Exce
 import {randomUUID} from 'node:crypto';import {readFileSync} from 'node:fs';import {mkdir,writeFile} from 'node:fs/promises';
 import {countWorkbook,inventorySummary} from '../server/src/inventory-count.js';
 import {createFixture,ids} from './helpers/initial-inventory-template-fixture.js';
+import path from 'node:path';
 const columns=['Código interno','Código de barras','Producto','Stock del sistema','Stock físico','Falta','Sobra','Precio falta','Precio sobra','Costo','Precio venta','Valorizado','Observaciones'];
 async function workbook(buffer){const wb=new ExcelJS.Workbook();await wb.xlsx.load(buffer);return wb;}
 function byCode(wb,code){const ws=wb.getWorksheet('Conteo físico');for(let i=2;i<=ws.rowCount;i++)if(ws.getCell('A'+i).value===code)return ws.getRow(i);throw Error('No encontrado '+code);}
@@ -35,7 +36,7 @@ test('Conteo físico: exportación e importación reales en base ficticia',async
  const original=await snapshot(),buffer=await countWorkbook({query:f.query},ids.empresaA,ids.sucursalA);
  const wb=await workbook(buffer),ws=wb.getWorksheet('Conteo físico');
  await t.test('13 columnas correctas; información y versión original preservadas',()=>{assert.deepEqual(ws.getRow(1).values.slice(1),columns);assert.equal(wb.getWorksheet('Información').getCell('B1').value,'EDUXFAC_CONTEO_V1');assert.equal(wb.getWorksheet('Información').getCell('B2').value,ids.sucursalA);});
- await t.test('una fila por producto y ponderación de dos lotes 50×1.57+50×1.65',()=>{const r=byCode(wb,'P-A');assert.equal(r.getCell(4).value,100);assert.equal(r.getCell(10).value,1.61);assert.equal(r.getCell(11).value,2);assert.equal([...ws.getColumn(1).values].filter(v=>v==='P-A').length,1);});
+ await t.test('una fila por producto y último costo 1.65 para todos los lotes',()=>{const r=byCode(wb,'P-A');assert.equal(r.getCell(4).value,100);assert.equal(r.getCell(10).value,1.65);assert.equal(r.getCell(11).value,2);assert.equal([...ws.getColumn(1).values].filter(v=>v==='P-A').length,1);});
  await t.test('precio de sucursal prioritario, general solo como fallback; nunca precio de otra sucursal',()=>assert.equal(byCode(wb,'COUNT-GENERAL').getCell(11).value,4));
  await t.test('stock cero usa lote del sobrante seleccionado por la cronología vigente',()=>assert.equal(byCode(wb,'COUNT-ZERO').getCell(10).value,3.2));
  await t.test('costo desconocido no se inventa; cero explícito documentado se conserva',()=>{assert.equal(byCode(wb,'COUNT-UNKNOWN').getCell(10).value,null);assert.equal(byCode(wb,'COUNT-NONE').getCell(10).value,null);assert.equal(byCode(wb,'COUNT-FREE').getCell(10).value,0);});
@@ -84,20 +85,22 @@ test('Conteo físico: exportación e importación reales en base ficticia',async
  await t.test('viejo formato cinco columnas sigue siendo compatible',async()=>{const x=await workbook(await countWorkbook({query:f.query},ids.empresaA,ids.sucursalA));x.getWorksheet('Conteo físico').spliceColumns(6,7);byCode(x,'COUNT-EQUAL').getCell(5).value=100;assert.equal((await commit(await asBase64(x))).status,201);});
  await t.test('E completamente vacío rechaza sin cambios y no convierte blancos en cero',async()=>{const x=await workbook(await countWorkbook({query:f.query},ids.empresaA,ids.sucursalA));const before=await snapshot();const result=await commit(await asBase64(x));assert.equal(result.status,400);assert.match(result.data.error,/Complete Stock físico/);assert.deepEqual(await snapshot(),before);});
  await t.test('E cero explícito vacía producto; otros E vacíos se omiten y costos/precios siguen iguales',async()=>{const x=await workbook(await countWorkbook({query:f.query},ids.empresaA,ids.sucursalA));byCode(x,'COUNT-EQUAL').getCell(5).value=0;byCode(x,'COUNT-EQUAL').getCell(10).value=777;byCode(x,'COUNT-EQUAL').getCell(11).value=888;const before=await snapshot();const result=await commit(await asBase64(x));assert.equal(result.status,201,JSON.stringify(result.data));assert.equal(Number((await f.query('select coalesce(sum(l.cantidad_disponible),0) stock from lotes l join productos p on p.id=l.producto_id where p.codigo_interno=$1 and l.sucursal_id=$2',['COUNT-EQUAL',ids.sucursalA])).rows[0].stock),0);const after=await snapshot();assert.deepEqual(after.precios_producto,before.precios_producto);for(const lot of before.lotes){const now=after.lotes.find(l=>l.id===lot.id);assert.equal(now.costo_unitario,lot.costo_unitario);if(lot.producto_id!==after.productos.find(p=>p.codigo_interno==='COUNT-EQUAL').id)assert.deepEqual(now,lot);}});
- await mkdir(new URL('../docs/physical_count_excel/',import.meta.url),{recursive:true});
- await writeFile(new URL('../docs/physical_count_excel/Conteo_Fisico_FICTICIO_QA.xlsx',import.meta.url),buffer);
- await writeFile(new URL('../operations/physical-count-excel/QA_ROWS.json',import.meta.url),JSON.stringify({rows:Object.fromEntries(['COUNT-LESS','COUNT-MORE','COUNT-EQUAL','COUNT-DECIMAL','P-A','COUNT-UNKNOWN'].map(c=>[c,byCode(wb,c).number]))},null,2));
+ const qa=process.env.EDUXFAC_QA_OUTPUT_DIR;
+ await mkdir(qa||new URL('../docs/physical_count_excel/',import.meta.url),{recursive:true});
+ await writeFile(qa?path.join(qa,'Conteo_Fisico_FICTICIO_QA.xlsx'):new URL('../docs/physical_count_excel/Conteo_Fisico_FICTICIO_QA.xlsx',import.meta.url),buffer);
+ await writeFile(qa?path.join(qa,'QA_ROWS.json'):new URL('../operations/physical-count-excel/QA_ROWS.json',import.meta.url),JSON.stringify({rows:Object.fromEntries(['COUNT-LESS','COUNT-MORE','COUNT-EQUAL','COUNT-DECIMAL','P-A','COUNT-UNKNOWN'].map(c=>[c,byCode(wb,c).number]))},null,2));
 });
 test('Conteo físico: 5.000 productos, consultas constantes y todas las fórmulas',async()=>{
- const rows=Array.from({length:5000},(_,i)=>({id:'P'+i,codigo_interno:'P'+i,codigo_barras:null,nombre:'Producto ficticio '+i,stock:'100',valor:'200',precio:'3'}));
+ const rows=Array.from({length:5000},(_,i)=>({id:'P'+i,codigo_interno:'P'+i,codigo_barras:null,nombre:'Producto ficticio '+i,stock:'100',valor:'200',precio:'3',ultimo_costo:'2'}));
  const lots=rows.map(r=>({id:'L'+r.id,producto_id:r.id,numero_lote:'REAL',cantidad_disponible:'100',costo_unitario:'2',costo_verificable:true}));
  let calls=0;const db={query:async sql=>{calls++;if(sql.includes('select inventory.*'))return{rows};if(sql.includes('select l.id,l.producto_id'))return{rows:lots};if(sql.includes('select nombre from sucursales'))return{rows:[{nombre:'Sucursal ficticia'}]};throw Error('Consulta no esperada');}};
  const start=performance.now(),wb=await workbook(await countWorkbook(db,'A','S')),ws=wb.getWorksheet('Conteo físico');
- assert.equal(calls,3);assert.equal(ws.rowCount,5002);assert.ok(ws.getCell('L5001').value.formula.includes('E5001*J5001'));console.log('COUNT_EXPORT_5000_MS='+Math.round(performance.now()-start));
+ assert.equal(calls,2);assert.equal(ws.rowCount,5002);assert.ok(ws.getCell('L5001').value.formula.includes('E5001*J5001'));console.log('COUNT_EXPORT_5000_MS='+Math.round(performance.now()-start));
 });
-test('Conteo físico: planificación/importación y resumen conservados salvo el formato de fecha calendario',()=>{
+test('Conteo físico: planificación y consulta de stock conservadas con filtros vigentes',()=>{
  const old=readFileSync(new URL('../operations/physical-count-excel/inventory-count.before.js',import.meta.url)),now=readFileSync(new URL('../server/src/inventory-count.js',import.meta.url));
- assert.equal(old.subarray(old.indexOf('export function validateCount(')).toString().replace("new Date(lot.fecha_vencimiento).toISOString().slice(0,10)","lot.fecha_vencimiento.split('-').reverse().join('/')"),now.subarray(now.indexOf('export function validateCount(')).toString());
- const withoutSummary=s=>s.toString().replace(/export async function inventorySummary[\s\S]*?\n}\r?\n/, '');
- assert.equal(withoutSummary(old.subarray(0,old.indexOf('export async function countWorkbook('))),withoutSummary(now.subarray(0,now.indexOf('// The export is informational'))));
+ const normalize=s=>s.toString().replace(/\r\n/g,'\n');
+ assert.equal(normalize(old.subarray(old.indexOf('export function validateCount('))).replace("new Date(lot.fecha_vencimiento).toISOString().slice(0,10)","lot.fecha_vencimiento.split('-').reverse().join('/')").replace('join compras c on c.id=cd.compra_id','join compras c on c.anulada_at is null and c.id=cd.compra_id'),normalize(now.subarray(now.indexOf('export function validateCount('))));
+ const stockQuery=s=>normalize(s).match(/const stockQuery = `[\s\S]*?`;/)[0];
+ assert.equal(stockQuery(old).replace('where p.empresa_id=',"where p.tipo_item='PRODUCTO' and p.empresa_id="),stockQuery(now));
 });
