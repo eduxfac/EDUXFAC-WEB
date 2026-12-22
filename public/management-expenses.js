@@ -58,6 +58,9 @@
   }catch(err){if(context===snapshot)$('expenseFormStatus').textContent=err.message;}finally{saving=false;$('expenseSave').disabled=false;}
  };
  for(const id of ['repFrom','repTo','repBranch'])$(id).addEventListener('change',clear);
- window.addEventListener('eduxfac-permissions-changed',clear);
+ window.addEventListener('eduxfac-permissions-changed',()=>{
+  const permission=state.permissions?.reports;
+  if(!isCurrent()||!permission?.ver||!permission.crear||!permission.editar)clear();
+ });
  window.managementExpenses={render,clear};
 })();
