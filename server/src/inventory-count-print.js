@@ -1,97 +1,123 @@
 const money='"S/ " #,##0.00;[Red]-"S/ " #,##0.00';
-const navy='FF0B376D',gray='FFE7E7E7',input='FFFFF2CC';
+const navy='FF12365B',blue='FF1D6CB4',pale='FFEAF3FC',gray='FFF2F5F8',input='FFFFF2CC';
 
-// A print-only summary. The importer continues to read only Conteo físico A:E.
-export async function addCountPrintSheet(wb,rows,branchName,{showFinancials=true}={}){
- const sheet=wb.addWorksheet('IMPRESION',{properties:{tabColor:{argb:navy}},
+function logoImage(logo){
+ const match=/^data:image\/(png|jpe?g|gif);base64,([a-z0-9+/=\s]+)$/i.exec(String(logo||''));
+ if(!match)return null;
+ const buffer=Buffer.from(match[2],'base64');if(buffer.length>4*1024*1024)return null;
+ const extension=/jpe?g/i.test(match[1])?'jpeg':match[1].toLowerCase();
+ let width=240,height=80;
+ if(extension==='png'&&buffer.length>=24&&buffer.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))){width=buffer.readUInt32BE(16);height=buffer.readUInt32BE(20);}
+ if(extension==='gif'&&buffer.length>=10){width=buffer.readUInt16LE(6);height=buffer.readUInt16LE(8);}
+ if(extension==='jpeg'){
+  for(let offset=2;offset+8<buffer.length;){
+   if(buffer[offset]!==255)break;
+   const marker=buffer[offset+1],size=buffer.readUInt16BE(offset+2);
+   if([192,193,194].includes(marker)){height=buffer.readUInt16BE(offset+5);width=buffer.readUInt16BE(offset+7);break;}
+   if(size<2)break;offset+=size+2;
+  }
+ }
+ if(!width||!height)return null;
+ const ratio=Math.min(175/width,72/height);
+ return {buffer,extension,width:Math.max(1,width*ratio),height:Math.max(1,height*ratio)};
+}
+
+// Summary amounts link to the original totals, keeping their stated bases.
+// The stock importer continues to read only Conteo físico A:E.
+export async function addCountPrintSheet(wb,rows,branchName,{showFinancials=true,company={}}={}){
+ const sheet=wb.addWorksheet('IMPRESION',{properties:{tabColor:{argb:blue}},
   views:[{showGridLines:false}],pageSetup:{paperSize:9,orientation:'portrait',
    fitToPage:true,fitToWidth:1,fitToHeight:1,horizontalCentered:true,
-   margins:{left:0.35,right:0.35,top:0.4,bottom:0.4,header:0.15,footer:0.15}}});
+   margins:{left:0.3,right:0.3,top:0.35,bottom:0.35,header:0.1,footer:0.1}}});
  sheet.getColumn(1).width=2;
- for(let c=2;c<=8;c++)sheet.getColumn(c).width=10;
- for(let r=1;r<=44;r++){
-  sheet.getRow(r).height=18;
-  for(let c=2;c<=8;c++){
-   const cell=sheet.getCell(r,c);cell.font={name:'Calibri',size:10,color:{argb:'FF202020'}};
+ for(let c=2;c<=10;c++)sheet.getColumn(c).width=8;
+ for(let r=1;r<=48;r++){
+  sheet.getRow(r).height=15;
+  for(let c=2;c<=10;c++){
+   const cell=sheet.getCell(r,c);cell.font={name:'Calibri',size:10,color:{argb:navy}};
    cell.alignment={vertical:'middle'};cell.protection={locked:true};
   }
  }
- const merge=(range,value,{bold=false,fill=null,editable=false,align='left',format}={})=>{
+ const merge=(range,value,{bold=false,fill=null,editable=false,align='left',format,border}={})=>{
   sheet.mergeCells(range);const cell=sheet.getCell(range.split(':')[0]);
   if(value!==undefined)cell.value=value;
-  cell.font={name:'Calibri',size:10,bold,color:{argb:fill===navy?'FFFFFFFF':'FF202020'}};
+  cell.font={name:'Calibri',size:10,bold,color:{argb:[navy,blue].includes(fill)?'FFFFFFFF':navy}};
   cell.alignment={vertical:'middle',horizontal:align,wrapText:true};
   if(fill)cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:fill}};
-  cell.protection={locked:!editable};if(format)cell.numFmt=format;return cell;
+  cell.protection={locked:!editable};if(format)cell.numFmt=format;if(border)cell.border=border;return cell;
  };
- const title=merge('B2:H3','REPORTE DE INVENTARIO',{bold:true});title.font={...title.font,size:14};
- title.border={bottom:{style:'thin',color:{argb:navy}}};
- merge('B4:H4',branchName,{bold:true});
- merge('B6:D6','RESPONSABLE:',{bold:true});merge('E6:H6',undefined,{editable:true,fill:input});
- merge('B8:D8','FECHA INICIO',{bold:true,fill:gray,align:'center'});
- merge('E8:H8','FECHA FINAL',{bold:true,fill:gray,align:'center'});
- merge('B9:D9',undefined,{editable:true,fill:input,align:'center',format:'dd/mm/yyyy'});
- merge('E9:H9',undefined,{editable:true,fill:input,align:'center',format:'dd/mm/yyyy'});
- merge('B11:D11','CONCEPTO',{bold:true,fill:gray});merge('E11:H11',showFinancials?'IMPORTE':'CANTIDAD',{bold:true,fill:gray,align:'right'});
- const line=(r,label,value,options={})=>{
-  merge(`B${r}:D${r}`,label,{bold:options.bold,fill:r%2? 'FFF3F3F3':null});
-  return merge(`E${r}:H${r}`,value,{align:'right',format:showFinancials?money:'0',...options});
- };
- line(12,'Botica / Sucursal',branchName,{format:'@'});
- const last=60+rows.length,total=last+1;
- const source="'Conteo físico'";
- const sum=column=>rows.length?`SUM(${column}61:${column}${last})`:'0';
+ const companyName=String(company.nombre_comercial||company.razon_social||branchName);
+ const logo=logoImage(company.logo_data);
+ if(logo){
+  const image=wb.addImage({buffer:logo.buffer,extension:logo.extension});
+  sheet.addImage(image,{tl:{col:1.12,row:1.1},ext:{width:logo.width,height:logo.height},editAs:'oneCell'});
+ }else merge('B2:D5',companyName,{bold:true,align:'center'});
+ const title=merge('E2:J3','REPORTE DE INVENTARIO',{bold:true,fill:navy,align:'center'});title.font={...title.font,size:14};
+ merge('E4:J4',companyName,{bold:true,align:'center'});
+ merge('E5:J5',branchName,{fill:pale,align:'center'});
+ merge('B7:D7','RESPONSABLE',{bold:true});merge('E7:J7',undefined,{editable:true,fill:input});
+ merge('B9:E9','FECHA INICIO',{bold:true,fill:blue,align:'center'});
+ merge('F9:J9','FECHA FINAL',{bold:true,fill:blue,align:'center'});
+ merge('B10:E10',undefined,{editable:true,fill:pale,align:'center',format:'dd/mm/yyyy'});
+ merge('F10:J10',undefined,{editable:true,fill:pale,align:'center',format:'dd/mm/yyyy'});
+ merge('B12:D12','RESUMEN',{bold:true,fill:navy});merge('E12:J12',showFinancials?'IMPORTE (S/)':'CANTIDAD',{bold:true,fill:navy,align:'right'});
  const formula=(text,result=0)=>({formula:text,result});
- // Supporting calculations remain visible below the print area, with a single
- // cost per product from the existing export, not fabricated lot-level values.
- sheet.getRow(59).values=[null,'CÁLCULO DEL RESUMEN (COSTO DE REFERENCIA)'];
+ const line=(r,label,value,options={})=>{
+  merge(`B${r}:D${r}`,label,{bold:options.bold,fill:options.fill||gray});
+  return merge(`E${r}:J${r}`,value,{align:'right',format:showFinancials?money:'0',fill:gray,...options});
+ };
+ line(13,'Sucursal',branchName,{format:'@'});
+ const source="'Conteo físico'",sourceTotal=rows.length+2,last=60+rows.length,total=last+1;
+ sheet.getRow(59).values=[null,'CONTROL DEL RESUMEN'];
  sheet.getRow(60).values=[null,'Código','Producto','Stock sistema','Stock físico','Falta','Sobra',
-  ...(showFinancials?['Costo','Falta a costo','Sobra a costo','Valor físico','Contados','Sin costo']:['Contados'])];
- for(let index=0;index<rows.length;index++){
-  const r=61+index,s=index+2;
+  ...(showFinancials?['Contados','Sin costo']:['Contados'])];
+ for(let i=0;i<rows.length;i++){
+  const r=61+i,s=i+2;
   const links=[`${source}!A${s}`,`${source}!C${s}`,`${source}!D${s}`,
    `IF(${source}!E${s}="","",${source}!E${s})`,`${source}!F${s}`,`${source}!G${s}`];
-  for(let i=0;i<links.length;i++)sheet.getCell(r,i+2).value=formula(links[i],i<2?String(i?rows[index].nombre:rows[index].codigo_interno):i===2?Number(rows[index].stock):'');
-  if(showFinancials){
-   sheet.getCell(`H${r}`).value=formula(`IF(COUNT(${source}!J${s})=0,"",${source}!J${s})`,rows[index].costo_referencia??'');
-   for(const [column,quantity] of [['I','F'],['J','G'],['K','E']])
-    sheet.getCell(`${column}${r}`).value=formula(`IF(E${r}="","",IF(COUNT(H${r})=0,"Sin costo",ROUND(${quantity}${r}*H${r},2)))`,'');
-   sheet.getCell(`L${r}`).value=formula(`IF(E${r}="",0,1)`);
-   sheet.getCell(`M${r}`).value=formula(`IF(AND(E${r}<>"",COUNT(H${r})=0),1,0)`);
-  }else sheet.getCell(`H${r}`).value=formula(`IF(E${r}="",0,1)`);
+  links.forEach((text,col)=>{sheet.getCell(r,col+2).value=formula(text,col<2?String(col?rows[i].nombre:rows[i].codigo_interno):col===2?Number(rows[i].stock):'');});
+  sheet.getCell(`H${r}`).value=formula(`IF(E${r}="",0,1)`);
+  if(showFinancials)sheet.getCell(`I${r}`).value=formula(`IF(AND(E${r}<>"",COUNT(${source}!J${s})=0),1,0)`);
  }
- sheet.getCell(`B${total}`).value='TOTAL';
- for(const col of showFinancials?['F','G','I','J','K','L','M']:['F','G','H'])sheet.getCell(`${col}${total}`).value=formula(sum(col));
+ for(const col of showFinancials?['F','G','H','I']:['F','G','H'])
+  sheet.getCell(`${col}${total}`).value=formula(rows.length?`SUM(${col}61:${col}${last})`:'0');
  if(showFinancials){
-  const aggregate=col=>formula(`IF(L${total}=0,"Pendiente",IF(M${total}>0,"Revisar costos",${col}${total}))`,'Pendiente');
-  line(13,'Faltantes de inventario',aggregate('I'));
-  line(14,'Sobrantes de inventario',aggregate('J'));
-  line(15,'Sobrantes de cuaderno',0,{editable:true,fill:input});
-  sheet.getCell('E15').dataValidation={type:'decimal',operator:'greaterThanOrEqual',formulae:[0],allowBlank:true,
-   showErrorMessage:true,errorTitle:'Sobrantes de cuaderno',error:'Ingrese un importe mayor o igual a cero.'};
-  line(16,'Resultado',formula('IF(COUNT(E13:E14)<2,"Pendiente",E13-E14-E15)','Pendiente'),{bold:true});
-  line(17,'Valoración de mercadería',aggregate('K'),{bold:true});
-  merge('B18:H19','Importes a costo de referencia del Excel, solo de productos contados. El ajuste real usa los costos de sus lotes.');
-  sheet.getCell('B18').font={name:'Calibri',size:9,italic:true};
+  line(14,'Faltantes de inventario',formula(`${source}!H${sourceTotal}`),{fill:'FFFFECE5'});
+  line(15,'Sobrantes de inventario',formula(`${source}!I${sourceTotal}`),{fill:'FFE6F5ED'});
+  line(16,'Sobrantes de cuaderno',0,{editable:true,fill:input});
+  sheet.getCell('E16').dataValidation={type:'decimal',operator:'greaterThanOrEqual',formulae:[0],allowBlank:true,showErrorMessage:true,error:'Ingrese un importe no negativo.'};
+  line(17,'Resultado',formula('E14-E15-E16'),{bold:true,fill:pale});
+  line(18,'Valoración de mercadería',formula(`${source}!L${sourceTotal}`),{bold:true,fill:pale});
+  merge('B19:J20','Faltantes y sobrantes: precio de venta (H e I). Valoración: costo de referencia (L).',{fill:'FFF4F8FC'});
+  sheet.getCell('B19').font={name:'Calibri',size:9,italic:true,color:{argb:navy}};
+  merge('B21:J21',formula(`IF(I${total}>0,"Valoración parcial: hay productos contados sin costo registrado.","")`,''));
+  sheet.getCell('B21').font={name:'Calibri',size:9,color:{argb:'FFAD5600'}};
  }else{
-  line(13,'Unidades faltantes',formula(`F${total}`));
-  line(14,'Unidades sobrantes',formula(`G${total}`));
-  line(15,'Productos contados',formula(`H${total}`));
+  line(14,'Unidades faltantes',formula(`F${total}`));line(15,'Unidades sobrantes',formula(`G${total}`));
+  line(16,'Productos contados',formula(`H${total}`));
  }
- merge('B21:H21','RESULTADO FINAL',{bold:true});
- merge('B22:D22','NOMBRE',{bold:true,fill:gray});merge('E22:H22',showFinancials?'DESCUENTO':'OBSERVACIÓN',{bold:true,fill:gray,align:'right'});
- for(let r=23;r<=27;r++){
-  merge(`B${r}:D${r}`,undefined,{editable:true,fill:r%2?'FFF3F3F3':null});
-  merge(`E${r}:H${r}`,undefined,{editable:true,align:showFinancials?'right':'left',format:showFinancials?money:'@'});
+ merge('B23:J23','RESULTADO FINAL',{bold:true,fill:blue});
+ merge('B24:D24','NOMBRE',{bold:true,fill:pale});merge('E24:J24',showFinancials?'DESCUENTO':'OBSERVACIÓN',{bold:true,fill:pale,align:'right'});
+ for(let r=25;r<=28;r++){
+  merge(`B${r}:D${r}`,undefined,{editable:true,fill:r%2?gray:null});
+  merge(`E${r}:J${r}`,undefined,{editable:true,fill:r%2?gray:null,align:showFinancials?'right':'left',format:showFinancials?money:'@'});
   if(showFinancials)sheet.getCell(`E${r}`).dataValidation={type:'decimal',operator:'greaterThanOrEqual',formulae:[0],allowBlank:true,showErrorMessage:true,error:'Ingrese un importe no negativo.'};
  }
- if(showFinancials)line(28,'TOTAL',formula('SUM(E23:E27)'),{bold:true,fill:gray});
- merge('B30:H30','CONCLUSIONES, OBSERVACIONES Y RECOMENDACIONES',{bold:true,fill:gray});
- merge('B31:H38',undefined,{editable:true});sheet.getCell('B31').alignment={vertical:'top',wrapText:true};
- merge('B40:D40','Firma del responsable',{align:'center'});merge('E40:H40','Firma de revisión',{align:'center'});
- merge('B43:H43','Reporte vinculado a la hoja Conteo físico. Los descuentos se completan manualmente.');
- sheet.getCell('B43').font={name:'Calibri',size:9,italic:true};
- sheet.pageSetup.printArea='B2:H43';sheet.headerFooter.oddFooter='&LInventario&C&P de &N';
+ if(showFinancials)line(29,'TOTAL',formula('SUM(E25:E28)'),{bold:true,fill:navy});
+ merge('B31:J31','CONCLUSIONES Y RECOMENDACIONES',{bold:true,fill:blue});
+ for(let r=32;r<=38;r++){
+  sheet.getRow(r).height=24;
+  merge(`B${r}:J${r}`,undefined,{editable:true,fill:r%2?gray:null,border:{bottom:{style:'hair',color:{argb:'FFD4DFEA'}}}});
+ }
+ for(const [left,right,role] of [['B','D','TRABAJADOR 1'],['E','G','TRABAJADOR 2'],['H','J','RESPONSABLE']]){
+  merge(`${left}40:${right}40`,role,{bold:true,fill:navy,align:'center'});
+  merge(`${left}41:${right}42`,undefined,{border:{bottom:{style:'thin',color:{argb:navy}}}});
+  merge(`${left}43:${right}43`,undefined,{editable:true,align:'center',fill:input});
+  merge(`${left}44:${right}44`,'DNI:',{editable:true});
+ }
+ merge('B47:J47','Complete los nombres, firmas y conclusiones antes de imprimir.',{fill:pale});
+ sheet.getCell('B47').font={name:'Calibri',size:9,italic:true,color:{argb:navy}};
+ sheet.pageSetup.printArea='B2:J47';sheet.headerFooter.oddFooter='&LInventario&C&P de &N';
  await sheet.protect('eduxfac-conteo',{selectLockedCells:true,selectUnlockedCells:true});
  return sheet;
 }

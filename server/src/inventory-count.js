@@ -63,7 +63,7 @@ async function countExportRows(db,company,branch){
  }
  return rows;
 }
-export async function countWorkbook(db, company, branch, {showFinancials=true}={}) {
+export async function countWorkbook(db, company, branch, {showFinancials=true,branding={}}={}) {
  const rows=await countExportRows(db,company,branch);
  const wb=new ExcelJS.Workbook(),ws=wb.addWorksheet('Conteo físico');
  const cellBorder=Object.fromEntries(['top','left','bottom','right'].map(edge=>[edge,{style:'thin',color:{argb:'FF808080'}}]));
@@ -154,7 +154,7 @@ export async function countWorkbook(db, company, branch, {showFinancials=true}={
  info.getRows(5,14).forEach(r=>r.height=32);
  if(!showFinancials){ws.spliceColumns(8,5);ws.autoFilter='A1:H'+lastDataRow;info.spliceRows(9,info.rowCount-8);info.addRow(['Privacidad','Conteo sin costos ni valores: cantidades y Observaciones. Solo Stock físico se importa; Observaciones queda en el archivo. Vacío = omitir; cero = cero.']);}
  info.addRow(['Impresión','La hoja IMPRESION resume las filas con Stock físico. Complete responsable, fechas, sobrantes de cuaderno, descuentos y conclusiones antes de imprimir. Estos campos no se importan ni cambian existencias.']);
- await addCountPrintSheet(wb,rows,name,{showFinancials});
+ await addCountPrintSheet(wb,rows,name,{showFinancials,company:branding});
  return Buffer.from(await wb.xlsx.writeBuffer());
 }
 

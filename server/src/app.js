@@ -1602,7 +1602,8 @@ async function applyStockOnlyTarget(c,user,branchId,product,target,reason,baseli
 }
 app.get('/api/import/stock-only/template',requireAuth,async(req,res)=>{
   try{const branch=req.query.sucursal_id;await ensureBranchAccess(pool,req.user,branch);
-    const b=await countWorkbook(pool,req.user.empresa_id,branch,{showFinancials:req.financialAccess?.cost===true});
+    const branding=(await pool.query('select logo_data,nombre_comercial,razon_social,ruc from empresas where id=$1',[req.user.empresa_id])).rows[0]||{};
+    const b=await countWorkbook(pool,req.user.empresa_id,branch,{showFinancials:req.financialAccess?.cost===true,branding});
     res.setHeader('Content-Type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition','attachment; filename="Conteo_Fisico.xlsx"');res.send(b);
   }catch(error){res.status(error.status||400).json({error:error.message});}
