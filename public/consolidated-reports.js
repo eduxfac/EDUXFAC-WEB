@@ -49,7 +49,13 @@
   const rows=data.rows||[],summary=data.summary||{},cols=[r=>'<b>'+safe(r.sucursal)+'</b>',r=>rcMoney(r.ventas),r=>rcNum(r.tickets),r=>rcNum(r.unidades,3),r=>rcMoney(r.costo),r=>rcMoney(r.utilidad),r=>rcMoney(r.compras),r=>'<button type="button" class="btn secondary" data-company-drill="'+safe(r.sucursal_id)+'">Ver ventas</button>'];
   rcSetKpis([['Venta total',rcMoney(summary.ventas)],['N.º de ventas',rcNum(summary.tickets)],['Costo',rcMoney(summary.costo)],['Utilidad bruta',rcMoney(summary.utilidad)],['Compras',rcMoney(summary.compras)]]);
   rcSetHead(['Sucursal','Ventas','N.º de ventas','Unidades','Costo','Utilidad bruta','Compras','Detalle']);rcSetRows(rows,cols);
+  if(Array.isArray(data.expenses)){
+   const headers=['Gastos','Pagados','Pendientes','Resultado después de gastos'];
+   headers.forEach(label=>{const th=document.createElement('th');th.textContent=label;const tr=el('rcHead').querySelector('tr');tr.insertBefore(th,tr.lastElementChild);});
+   if(rows.length)[...el('repSalesRows').rows].forEach((tr,i)=>{for(const key of ['gastos','gastos_pagados','gastos_pendientes','utilidad_despues_gastos']){const td=tr.insertCell(tr.cells.length-1);td.textContent=rcMoney(rows[i][key]);if(key==='utilidad_despues_gastos'){td.style.color=Number(rows[i][key])<0?'#b42335':'#087647';td.style.fontWeight='800';}}});
+  }
   const total=document.createElement('tr');total.className='company-total';total.innerHTML=['Total empresa / selección',rcMoney(summary.ventas),rcNum(summary.tickets),rcNum(summary.unidades,3),rcMoney(summary.costo),rcMoney(summary.utilidad),rcMoney(summary.compras),''].map(x=>'<td><b>'+safe(x)+'</b></td>').join('');el('repSalesRows').append(total);
+  if(Array.isArray(data.expenses))for(const key of ['gastos','gastos_pagados','gastos_pendientes','utilidad_despues_gastos']){const td=total.insertCell(total.cells.length-1);td.textContent=rcMoney(summary[key]);td.style.fontWeight='800';}
   const max=Math.max(0,...rows.map(r=>Number(r.ventas)||0));
   chart.innerHTML='<h4>Ventas por sucursal</h4><p>'+safe(scopeLabel())+' · '+safe(el('repFrom').value)+' al '+safe(el('repTo').value)+'</p><div class="company-bars">'+rows.map(r=>'<div><span>'+safe(r.sucursal)+'</span><meter min="0" max="'+(max||1)+'" value="'+Math.max(0,Number(r.ventas)||0)+'" aria-label="Ventas de '+safe(r.sucursal)+'"></meter><b>'+safe(rcMoney(r.ventas))+'</b></div>').join('')+'</div>';chart.hidden=false;
  }

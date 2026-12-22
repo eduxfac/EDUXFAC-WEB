@@ -1,0 +1,19 @@
+#managementExpenses[hidden],#expenseModal[hidden]{display:none!important}
+#managementExpenses{margin:16px 0;color:#12365b}
+.expense-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.expense-kpi{border:1px solid #c6d9ef;border-top:4px solid #0878f9;border-radius:14px;padding:18px;background:#f0f7ff}
+.expense-kpi small{display:block;font-weight:800;margin-bottom:9px}.expense-kpi strong{font-size:clamp(23px,2.3vw,34px)}
+.expense-kpi.expense-total{background:#fff7e8;border-top-color:#e69a0a}.expense-kpi.expense-result{background:#eafaf0;border-top-color:#0aa864;color:#087647}
+.expense-kpi.expense-loss{background:#fff0f0;border-top-color:#dc3545;color:#b42335}
+.expense-payment-summary{display:flex;align-items:center;gap:24px;flex-wrap:wrap;border:1px solid #d6e5f3;border-radius:12px;padding:15px;margin:14px 0;background:#fff}
+.expense-payment-summary progress{flex:1;min-width:120px;accent-color:#12a453;height:15px}
+.expense-paid{color:#10854c;font-weight:800}.expense-pending{color:#a36500;font-weight:800}
+#expenseRows tr.expense-unpaid td{background:#fff8e7!important}#expenseRows td{padding:12px;vertical-align:middle}
+#expenseRows input[type=checkbox]{width:21px;height:21px;vertical-align:middle;accent-color:#0ba45c;margin-right:8px}
+#expenseRows input[type=date]{min-width:145px;width:155px}#expenseRows .expense-actions{display:flex;gap:6px}
+#expenseModal{position:fixed;inset:0;background:#071b3b99;z-index:12000;display:flex;justify-content:center;align-items:center;padding:18px}
+#expenseForm{width:min(570px,100%);max-height:92vh;overflow:auto;padding:24px;border-radius:18px;background:white;box-shadow:0 18px 60px #071b3b44}
+#expenseForm label{display:block;margin-top:14px;font-weight:700}#expenseForm .expense-fields{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+#expenseForm .expense-check{display:flex;gap:10px;align-items:center}#expenseForm input[type=checkbox]{width:22px;height:22px;accent-color:#0ba45c}
+.expense-note{font-size:13px;line-height:1.5;margin:12px 0;color:#52657d}
+@media(max-width:700px){.expense-kpis{grid-template-columns:1fr}.expense-payment-summary{gap:12px}#expenseForm .expense-fields{grid-template-columns:1fr}}

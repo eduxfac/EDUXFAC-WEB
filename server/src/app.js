@@ -1,6 +1,7 @@
 import {salesDocumentFilter} from './sales-document-filter.js';
 import {registerPurchaseCostEdit} from './purchase-cost-edit.js';
 import {latestPurchaseCostCtes} from './latest-purchase-cost.js';
+import {registerManagementExpenses,expenseAdministrator} from './management-expenses.js';
 import {detailedItem,insertDetailedItem,saleConceptJoin} from './detailed-items.js';
 import {registerPurchaseCancellation} from './purchase-cancellation.js';
 import {registerServices,saleServices,insertServiceDetail} from './services.js';
@@ -301,6 +302,7 @@ app.get('/api/products/:id/presentations', requireAuth, async (req,res)=>{
 });
 
 registerWebDailyCash(app,{pool,tx,auth:requireAuth,branchAccess:ensureBranchAccess,audit:writeAudit,money});
+registerManagementExpenses(app,{pool,tx,auth:requireAuth,branchAccess:ensureBranchAccess,audit:writeAudit});
 
 app.post('/api/purchases', requireAuth, async (req, res) => {
   try {
@@ -1904,21 +1906,34 @@ app.get('/api/reports/center/:type', requireAuth, async (req,res)=>{
 
     if(type==='management'){
       const p=[empresa,branch,from,to];
+      const expensesAllowed=await expenseAdministrator(pool,req.user,branch);
       // One database snapshot for both branch detail and totals, even while shops keep selling.
       const result=await pool.query(`with branch_report as (
         select s.id sucursal_id,s.nombre sucursal,
           (select coalesce(sum(c.total),0)::numeric(14,2) from (select * from compras where anulada_at is null) c where c.empresa_id=$1 and c.sucursal_id=s.id and c.fecha between $3::date and $4::date) compras,
           coalesce(sum(v.total),0)::numeric(14,2) ventas,count(v.id)::int tickets,
           coalesce(sum(d.unidades),0)::numeric(14,3) unidades,coalesce(sum(d.costo),0)::numeric(14,2) costo,
-          coalesce(sum(v.total-d.costo),0)::numeric(14,2) utilidad
+          coalesce(sum(v.total-d.costo),0)::numeric(14,2) utilidad,
+          (select coalesce(sum(g.monto),0) from gastos_mensuales g where g.empresa_id=$1 and g.sucursal_id=s.id and g.anulado_at is null and g.mes between date_trunc('month',$3::date)::date and date_trunc('month',$4::date)::date)::numeric(14,2) gastos,
+          (select coalesce(sum(g.monto),0) from gastos_mensuales g where g.empresa_id=$1 and g.sucursal_id=s.id and g.anulado_at is null and g.pagado and g.mes between date_trunc('month',$3::date)::date and date_trunc('month',$4::date)::date)::numeric(14,2) gastos_pagados
         from sucursales s left join reporte_ventas_netas v on v.sucursal_id=s.id and v.empresa_id=$1 and v.estado in ('EMITIDA','DEVOLUCION_PARCIAL') and ${saleDate}
         left join lateral (select coalesce(sum(vd.cantidad),0) unidades,coalesce(sum(vd.cantidad*${costExpr}),0) costo from reporte_detalles_netos vd left join lotes lv on lv.id=vd.lote_id where vd.venta_id=v.id) d on true
         where s.empresa_id=$1 and s.id=any($2::uuid[]) group by s.id
-      ) select json_build_object('ventas',coalesce(sum(ventas),0),'compras',coalesce(sum(compras),0),'costo',coalesce(sum(costo),0),
+      ), results as (select *,gastos-gastos_pagados gastos_pendientes,utilidad-gastos utilidad_despues_gastos from branch_report)
+      select json_build_object('ventas',coalesce(sum(ventas),0),'compras',coalesce(sum(compras),0),'costo',coalesce(sum(costo),0),
+        'gastos',coalesce(sum(gastos),0),'gastos_pagados',coalesce(sum(gastos_pagados),0),'gastos_pendientes',coalesce(sum(gastos_pendientes),0),'utilidad_despues_gastos',coalesce(sum(utilidad_despues_gastos),0),
         'utilidad',coalesce(sum(utilidad),0),'tickets',coalesce(sum(tickets),0)::int,'unidades',coalesce(sum(unidades),0),
         'sucursales',count(*)::int,'ticket_promedio',coalesce(sum(ventas)/nullif(sum(tickets),0),0)) summary,
-        coalesce(json_agg(row_to_json(branch_report) order by ventas desc,sucursal),'[]'::json) rows from branch_report`,p);
-      return res.json({descripcion:'Resumen gerencial del periodo seleccionado',...result.rows[0]});
+        coalesce(json_agg(row_to_json(results) order by ventas desc,sucursal),'[]'::json) rows,
+        (select coalesce(json_agg(x order by x.mes,x.sucursal,x.concepto,x.id),'[]'::json) from (
+         select g.id,g.sucursal_id,s.nombre sucursal,g.mes::text mes,g.concepto,g.monto,g.pagado,g.fecha_pago::text fecha_pago,g.observaciones,g.version
+         from gastos_mensuales g join sucursales s on s.id=g.sucursal_id and s.empresa_id=g.empresa_id
+         where g.empresa_id=$1 and g.sucursal_id=any($2::uuid[]) and g.anulado_at is null
+          and g.mes between date_trunc('month',$3::date)::date and date_trunc('month',$4::date)::date) x) expenses
+        from results`,p);
+      const data=result.rows[0];
+      if(!expensesAllowed){delete data.expenses;for(const row of [data.summary,...data.rows])for(const key of ['gastos','gastos_pagados','gastos_pendientes','utilidad_despues_gastos'])delete row[key];}
+      return res.json({descripcion:'Resumen gerencial del periodo seleccionado',...data});
     }
 
     throw new Error('Tipo de reporte no reconocido.');
@@ -1964,6 +1979,7 @@ export async function initializeDatabase({migrate=true}={}) {
       and to_regclass('public.reporte_detalles_netos') is not null
       and to_regclass('public.reporte_pagos_netos') is not null
       and to_regclass('public.venta_conceptos') is not null
+      and to_regclass('public.gastos_mensuales') is not null
       and to_regclass('public.compra_documentos_unicos') is not null
       and to_regclass('public.inventario_inicial_importaciones') is not null
       and exists(select 1 from pg_attribute where attrelid='public.sesiones_caja'::regclass and attname='fecha_operativa' and not attisdropped)
@@ -2004,6 +2020,7 @@ export async function initializeDatabase({migrate=true}={}) {
   await pool.query(await readFile(path.resolve(here,'../../database/migrations/019_servicios_sin_stock.sql'),'utf8'));
   await pool.query(await readFile(path.resolve(here,'../../database/migrations/020_anulacion_compras.sql'),'utf8'));
   await pool.query(await readFile(path.resolve(here,'../../database/migrations/021_items_detallados.sql'),'utf8'));
+  await pool.query(await readFile(path.resolve(here,'../../database/migrations/022_gastos_mensuales.sql'),'utf8'));
   runtimeSchemaReady=true;
 }
 app.use((error,_req,res,_next)=>{console.error('WEB_REQUEST_ERROR',/^[A-Z0-9_]{1,40}$/.test(error.code||'')?error.code:'CONTROLLED');if(!res.headersSent)res.status(503).json({error:'Servicio temporalmente no disponible.',code:'SERVICIO_NO_DISPONIBLE'});});

@@ -19,6 +19,7 @@ export function routePermission(method, path, body = {}, permissions = {}) {
   if(/^\/api\/sunat\/documents\/[^/]+\/note$/.test(path))return ['settings','editar'];
   if (/^\/api\/purchases\/[^/]+\/cancel$/.test(path)) return ['purchases','eliminar'];
   const families = [
+    ['/api/management-expenses','reports'],
     ['/api/admin/services','services'], ['/api/services','sales'],
     ['/api/sunat','sales'],
     ['/api/admin/products', 'productsAdmin'], ['/api/admin/clients', 'customers'],

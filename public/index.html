@@ -2416,6 +2416,7 @@ function loadReportSellers(){
  })();return reportSellerPromise;
 }
 function updateReportCenterUi(){
+ globalThis.managementExpenses?.clear();
  const expiredOnly=reportCenterType==='expiry'&&$('repExpiryDays').value==='expired';
  for(const id of ['repFrom','repTo'])$(id).disabled=expiredOnly;
  $('repSellerLabel').classList.toggle('hidden',reportCenterType!=='sales');
@@ -2438,7 +2439,8 @@ function renderReportCenter(d){const rows=d.rows||[];$('repStatus').textContent=
  else if(reportCenterType==='inventory'){rcSetKpis([['Productos',rcNum(d.summary.productos)],['Unidades',rcNum(d.summary.unidades,0),Number(d.summary.unidades)],['Sin stock',rcNum(d.summary.sin_stock)],['Stock bajo',rcNum(d.summary.stock_bajo)],['Valorizado',rcMoney(d.summary.valor)]]);rcSetHead(['Código','Producto','Unidad','Stock','Mínimo','Costo','Precio','Valor stock']);rcSetRows(rows,[r=>esc(r.codigo_interno),r=>'<b>'+esc(r.nombre)+'</b>',r=>esc(r.unidad_medida||'—'),r=>stockHtml(r.stock,rcNum(r.stock,0)),r=>rcNum(r.stock_minimo,0),r=>rcMoney(r.costo),r=>rcMoney(r.precio),r=>rcMoney(r.valor)]);}
  else if(reportCenterType==='payments'){rcSetKpis([['Total cobrado',rcMoney(d.summary.total)],['Operaciones',rcNum(d.summary.operaciones)],['Métodos',rcNum(d.summary.metodos)],['Efectivo',rcMoney(d.summary.efectivo)],['Digital / otros',rcMoney(d.summary.otros)]]);rcSetHead(['Método','Operaciones','Monto','% del total']);rcSetRows(rows,[r=>'<b>'+esc(r.metodo)+'</b>',r=>rcNum(r.operaciones),r=>rcMoney(r.total),r=>rcNum(r.porcentaje,1)+'%']);}
  else if(reportCenterType==='suppliers'){rcSetKpis([['Proveedores',rcNum(d.summary.proveedores)],['Compras',rcMoney(d.summary.total)],['Documentos',rcNum(d.summary.documentos)],['Unidades',rcNum(d.summary.unidades,0)],['Promedio',rcMoney(d.summary.promedio)]]);rcSetHead(['Proveedor','Documentos','Unidades','Total comprado','Última compra']);rcSetRows(rows,[r=>'<b>'+esc(r.proveedor)+'</b>',r=>rcNum(r.documentos),r=>rcNum(r.unidades,0),r=>rcMoney(r.total),r=>esc(r.ultima_compra||'—')]);}
- else if(reportCenterType==='management'){rcSetKpis([['Ventas',rcMoney(d.summary.ventas)],['Compras',rcMoney(d.summary.compras)],['Utilidad bruta',rcMoney(d.summary.utilidad)],['Tickets',rcNum(d.summary.tickets)],['Ticket promedio',rcMoney(d.summary.ticket_promedio)]]);rcSetHead(['Sucursal','Ventas','Tickets','Unidades','Costo','Utilidad']);rcSetRows(rows,[r=>'<b>'+esc(r.sucursal)+'</b>',r=>rcMoney(r.ventas),r=>rcNum(r.tickets),r=>rcNum(r.unidades,0),r=>rcMoney(r.costo),r=>'<b>'+rcMoney(r.utilidad)+'</b>']);}
+ else if(reportCenterType==='management'){rcSetKpis([['Ventas',rcMoney(d.summary.ventas)],['Compras',rcMoney(d.summary.compras)],['Utilidad bruta',rcMoney(d.summary.utilidad)],['Tickets',rcNum(d.summary.tickets)],['Ticket promedio',rcMoney(d.summary.ticket_promedio)]]);const expenses=Array.isArray(d.expenses);rcSetHead(['Sucursal','Ventas','Tickets','Unidades','Costo','Utilidad bruta',...(expenses?['Gastos','Pagados','Pendientes','Resultado después de gastos']:[])]);rcSetRows(rows,[r=>'<b>'+esc(r.sucursal)+'</b>',r=>rcMoney(r.ventas),r=>rcNum(r.tickets),r=>rcNum(r.unidades,0),r=>rcMoney(r.costo),r=>'<b>'+rcMoney(r.utilidad)+'</b>',...(expenses?[r=>rcMoney(r.gastos),r=>rcMoney(r.gastos_pagados),r=>rcMoney(r.gastos_pendientes),r=>'<b style="color:'+(Number(r.utilidad_despues_gastos)<0?'#b42335':'#087647')+'">'+rcMoney(r.utilidad_despues_gastos)+'</b>']:[])]);}
+ globalThis.managementExpenses?.render(d);
 }
 function reportDocumentButton(type,id){return '<button type="button" class="btn secondary" data-report-document="'+esc(type)+'" data-document-id="'+esc(id)+'">Detalle</button>'}
 function reportDocumentMarkup(data){
@@ -2766,5 +2768,7 @@ $('returnSaleConfirm').onclick=confirmReturnSale;
 <script src="/detailed-items.js?v=20261209-2"></script>
 <script src="/services.js?v=20261208"></script>
 <script src="/purchase-cancellation.js?v=20261209"></script>
+<link rel="stylesheet" href="/management-expenses.css?v=20261221">
+<script src="/management-expenses.js?v=20261221"></script>
 </body></html>
 

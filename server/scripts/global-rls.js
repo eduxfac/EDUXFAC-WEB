@@ -8,13 +8,14 @@ const inherited={precios_producto:['producto_id','productos','id'],lotes:['produ
 const optionalTenantTables=['sunat_sucursales','sunat_outbox','venta_checkout_comandos','inventario_inicial_importaciones'];
 // Purchase identities inherit their owning document and branch. AFTER triggers make the parent visible to RLS.
 inherited.compra_documentos_unicos=['compra_id','compras','id'];
-direct.push(...optionalTenantTables);
+direct.push(...optionalTenantTables,'gastos_mensuales');
 direct.push('devoluciones_venta');delete inherited.devoluciones_venta;
 const serviceWrite=['sunat_sucursales','sunat_outbox','clientes_admin','operacion_workers','empresas','sucursales','usuarios','usuario_sucursal','empresa_acceso','acciones_admin','acciones_admin_intentos','eventos_comerciales','suscripcion_eventos'];
 const tenantNoAccess=['acciones_admin','acciones_admin_intentos','suscripcion_eventos'];
 const appendOnly=['auditoria','eventos_comerciales'];
 const authRead=['empresas','usuarios','sucursales','usuario_sucursal','empresa_acceso',...shared];
 const branchColumns={inventario_inicial_importaciones:['sucursal_id'],venta_checkout_comandos:['sucursal_id'],sunat_sucursales:['sucursal_id'],sunat_outbox:['sucursal_id'],precios_producto:['sucursal_id'],producto_sucursal:['sucursal_id'],lotes:['sucursal_id'],cajas:['sucursal_id'],compras:['sucursal_id'],ventas:['sucursal_id'],movimientos_inventario:['sucursal_id'],ajustes_inventario:['sucursal_id'],secuencias_documento:['sucursal_id'],ordenes_compra:['sucursal_id'],devoluciones_venta:['sucursal_id'],solicitudes_internas:['sucursal_solicitante_id','sucursal_origen_id'],transferencias:['sucursal_origen_id','sucursal_destino_id']};
+branchColumns.gastos_mensuales=['sucursal_id'];
 const company="nullif(current_setting('app.empresa_id',true),'')::uuid";
 const branches="string_to_array(coalesce(current_setting('app.sucursal_ids',true),''),',')::uuid[]";
 export const GLOBAL_TABLES=Object.freeze([...shared,...metadata]);
