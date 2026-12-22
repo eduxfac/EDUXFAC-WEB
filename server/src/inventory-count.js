@@ -9,21 +9,8 @@ const stockQuery = `select p.id,p.codigo_interno,p.codigo_barras,p.nombre,ps.sto
   where p.tipo_item='PRODUCTO' and p.empresa_id=$1 and ps.sucursal_id=$2 and ps.activo
   group by p.id,ps.stock_minimo`;
 
-export async function inventorySummary(db, company, branch) {
-  return (await db.query(`with inventory as (${stockQuery}) select count(*)::int total,
-    count(*) filter(where stock>0)::int con_stock,
-    count(*) filter(where stock>0 and stock<=stock_minimo)::int stock_bajo,
-    count(*) filter(where stock<=0)::int sin_stock,coalesce(sum(valor),0) valor,
-    coalesce(sum(greatest(stock,0)*coalesce((select pp.precio_venta from precios_producto pp
-      where pp.producto_id=inventory.id and (pp.sucursal_id=$2 or pp.sucursal_id is null)
-        and pp.vigente_hasta is null and pp.factor_unidades=1
-      order by pp.sucursal_id nulls last,pp.vigente_desde desc,pp.id desc limit 1),0)),0) valor_venta_proyectado
-    from inventory`,[company,branch])).rows[0];
-}
-
-// The export is informational: no cost reconciliation or product/price updates.
-async function countExportRows(db,company,branch){
- const rows=(await db.query(`with inventory as (${stockQuery}), cost_events as (
+// One cost rule shared by the screen summary and the physical-count workbook.
+const inventoryCostCtes=`with inventory as (${stockQuery}), cost_events as (
    select cd.producto_id,cd.costo_unitario,c.created_at registered_at,cd.id,3 priority,'COMPRA' origen
    from compra_detalles cd join compras c on c.id=cd.compra_id and c.anulada_at is null
    join inventory i on i.id=cd.producto_id where c.empresa_id=$1 and c.sucursal_id=$2
@@ -41,7 +28,28 @@ async function countExportRows(db,company,branch){
   ), latest_cost as (
    select distinct on (producto_id) producto_id,costo_unitario,origen,registered_at
    from cost_events order by producto_id,registered_at desc nulls last,priority desc,id desc
-  ) select inventory.*,lc.costo_unitario ultimo_costo,lc.origen origen_costo,
+  )`;
+
+export async function inventorySummary(db, company, branch) {
+  return (await db.query(`${inventoryCostCtes}, valued as (
+    select inventory.*,round(inventory.stock*lc.costo_unitario,2) valor_actual,
+      (lc.costo_unitario is null and inventory.stock<>0) sin_costo
+    from inventory left join latest_cost lc on lc.producto_id=inventory.id
+   ) select count(*)::int total,
+    count(*) filter(where stock>0)::int con_stock,
+    count(*) filter(where stock>0 and stock<=stock_minimo)::int stock_bajo,
+    count(*) filter(where stock<=0)::int sin_stock,coalesce(sum(valor_actual),0)::numeric(18,2) valor,
+    count(*) filter(where sin_costo)::int productos_sin_costo,
+    coalesce(sum(greatest(stock,0)*coalesce((select pp.precio_venta from precios_producto pp
+      where pp.producto_id=inventory.id and (pp.sucursal_id=$2 or pp.sucursal_id is null)
+        and pp.vigente_hasta is null and pp.factor_unidades=1
+      order by pp.sucursal_id nulls last,pp.vigente_desde desc,pp.id desc limit 1),0)),0) valor_venta_proyectado
+    from valued inventory`,[company,branch])).rows[0];
+}
+
+// The export is informational: no cost reconciliation or product/price updates.
+async function countExportRows(db,company,branch){
+ const rows=(await db.query(`${inventoryCostCtes} select inventory.*,lc.costo_unitario ultimo_costo,lc.origen origen_costo,
    (select pp.precio_venta from precios_producto pp
      where pp.producto_id=inventory.id and (pp.sucursal_id=$2 or pp.sucursal_id is null)
        and pp.vigente_hasta is null and pp.factor_unidades=1
