@@ -14,6 +14,7 @@ import {inventoryReportPage,registerInventoryReportExports} from './inventory-re
 import {salesProductReport,salesItemType} from './sales-product-report.js';
 import {salesProductsExport} from './sales-products-export.js';
 import {registerWebDailyCash,requireWebDailyCash} from './cash-daily.js';
+import {resolveSaleDate,resolveSaleCash} from './sale-date.js';
 import {guardFinancial} from './financial-access.js';
 import {installRecoveryCompletion} from './admin-recovery.js';
 import {productAffectation} from './product-affectation.js';
@@ -409,10 +410,13 @@ app.post('/api/sales', requireAuth, async (req, res) => {
     const requestHash=command?createHash('sha256').update(JSON.stringify(Object.fromEntries(Object.entries(req.body).filter(([k])=>k!=='command_id').sort(([a],[b])=>a.localeCompare(b))))).digest('hex'):null;
     if (!sucursal_id || !Array.isArray(items) || !items.length || !Array.isArray(pagos) || !pagos.length) throw new Error('Sucursal, productos y pago son obligatorios.');
     const result = await tx(async c => {
-      await ensureBranchAccess(c, req.user, sucursal_id);
+      const saleBranchRole=await ensureBranchAccess(c, req.user, sucursal_id);
       if(command){await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[req.user.empresa_id+':checkout:'+command]);const prior=(await c.query('SELECT request_hash,venta_id FROM venta_checkout_comandos WHERE empresa_id=$1 AND command_id=$2',[req.user.empresa_id,command])).rows[0];if(prior){if(prior.request_hash!==requestHash)throw Object.assign(Error('Este checkout ya corresponde a otro contenido.'),{status:409});const existing=(await c.query('SELECT * FROM ventas WHERE id=$1 AND empresa_id=$2',[prior.venta_id,req.user.empresa_id])).rows[0];await ensureBranchAccess(c,req.user,existing.sucursal_id);if(existing.usuario_id!==req.user.sub)throw Object.assign(Error('El intento corresponde a otro usuario.'),{status:403});saleCommitPossible=true;return existing;}}
+      const saleDate=await resolveSaleDate(c,saleBranchRole.rol,req.body.fecha);
       if(cliente_id){const cl=await c.query(`select id from clientes where id=$1 and empresa_id=$2 and activo=true`,[cliente_id,req.user.empresa_id]);if(!cl.rows[0])throw new Error('Cliente inválido para esta empresa.');}
-      await requireWebDailyCash(c,req.user,sesion_caja_id,sucursal_id);
+      const saleCash=await resolveSaleCash(c,req.user,sucursal_id,sesion_caja_id,saleDate,saleBranchRole.rol);
+      const saleCashId=saleCash.session.id;
+      if(saleCash.created)await writeAudit(c,req.user,'ABRIR_CAJA_REGISTRO_ANTERIOR','sesiones_caja',saleCashId,{sucursal_id,fecha_operativa:saleDate.day,fecha_registro:saleDate.today,monto_apertura:0});
       let subtotal=0;
       const normalized = items.map(i=>{const detalle=detailedItem(i);const cantidad=numeric(i.cantidad,'Cantidad'), precio=numeric(i.precio_unitario,'Precio'),factor=numeric(i.factor_unidades??1,'Equivalencia'); if(cantidad<=0||precio<0||factor<=0||(!detalle&&!i.producto_id)) throw new Error('Producto, cantidad, equivalencia y precio inválidos.'); const line=money(cantidad*precio);subtotal=money(subtotal+line);return {...i,detalle,cantidad,precio,factor,tipo_venta:String(i.tipo_venta||'UNIDAD').trim().toUpperCase(),line};});
       const services=await saleServices(c,req.user,sucursal_id,normalized.filter(i=>!i.detalle));
@@ -421,7 +425,7 @@ app.post('/api/sales', requireAuth, async (req, res) => {
       const total=money(subtotal-discount); const paid=money(pagos.reduce((s,p)=>s+numeric(p.monto,'Pago'),0)); if(Math.abs(paid-total)>0.009) throw new Error(`Los pagos (${paid.toFixed(2)}) deben sumar el total (${total.toFixed(2)}).`);
       for(const productId of [...new Set(normalized.filter(i=>!i.detalle).map(i=>i.producto_id))].filter(id=>!services.has(id)).sort())
         await prepareStockCosts(c,{empresaId:req.user.empresa_id,sucursalId:sucursal_id,productoId:productId});
-      const sale = await c.query(`insert into ventas(empresa_id,sucursal_id,sesion_caja_id,cliente_id,tipo_comprobante,subtotal,descuento,total,usuario_id) values($1,$2,$3,$4,$5,$6,$7,$8,$9) returning *`, [req.user.empresa_id,sucursal_id,sesion_caja_id,cliente_id,tipo_comprobante,subtotal,discount,total,req.user.sub]);
+      const sale = await c.query(`insert into ventas(empresa_id,sucursal_id,sesion_caja_id,cliente_id,tipo_comprobante,subtotal,descuento,total,usuario_id,created_at) values($1,$2,$3,$4,$5,$6,$7,$8,$9,($10::date+(statement_timestamp() at time zone 'America/Lima')::time) at time zone 'America/Lima') returning *`, [req.user.empresa_id,sucursal_id,saleCashId,cliente_id,tipo_comprobante,subtotal,discount,total,req.user.sub,saleDate.day]);
       for (const i of normalized) {
         if(i.detalle){await insertDetailedItem(c,sale.rows[0].id,i);continue;}
         if(services.has(i.producto_id)){await insertServiceDetail(c,sale.rows[0].id,i,services.get(i.producto_id));continue;}
@@ -448,10 +452,10 @@ app.post('/api/sales', requireAuth, async (req, res) => {
       await assertSaleProfitability(c,sale.rows[0].id,req.user.empresa_id);
       for(const productId of [...new Set(normalized.filter(i=>!i.detalle).map(i=>i.producto_id))].filter(id=>!services.has(id)).sort())
         await reconcileStockCosts(c,{empresaId:req.user.empresa_id,sucursalId:sucursal_id,productoId:productId,usuarioId:req.user.sub,referenciaTipo:'VENTA',referenciaId:sale.rows[0].id});
-      for(const p of pagos){const amount=money(numeric(p.monto,'Pago'));if(amount<=0)throw new Error('El pago debe ser mayor que cero.');await c.query(`insert into venta_pagos(venta_id,metodo,monto,referencia) values($1,$2,$3,$4)`,[sale.rows[0].id,p.metodo,amount,p.referencia||null]);if(sesion_caja_id){await c.query(`insert into movimientos_caja(sesion_caja_id,tipo,concepto,metodo,monto,usuario_id) values($1,'INGRESO',$2,$3,$4,$5)`,[sesion_caja_id,`Venta ${sale.rows[0].id}`,p.metodo,amount,req.user.sub]);}}
+      for(const p of pagos){const amount=money(numeric(p.monto,'Pago'));if(amount<=0)throw new Error('El pago debe ser mayor que cero.');await c.query(`insert into venta_pagos(venta_id,metodo,monto,referencia) values($1,$2,$3,$4)`,[sale.rows[0].id,p.metodo,amount,p.referencia||null]);await c.query(`insert into movimientos_caja(sesion_caja_id,tipo,concepto,metodo,monto,usuario_id,origen_caja,created_at) values($1,'INGRESO',$2,$3,$4,$5,'VENTA',$6)`,[saleCashId,`Venta ${sale.rows[0].id}`,p.metodo,amount,req.user.sub,sale.rows[0].created_at]);}
       await enqueueSaleCpe(c,req.user.empresa_id,sale.rows[0].id);
       if(command)await c.query('INSERT INTO venta_checkout_comandos(empresa_id,command_id,sucursal_id,venta_id,request_hash) VALUES($1,$2,$3,$4,$5)',[req.user.empresa_id,command,sucursal_id,sale.rows[0].id,requestHash]);
-      await writeAudit(c,req.user,'REGISTRAR_VENTA','ventas',sale.rows[0].id,{sucursal_id,total});
+      await writeAudit(c,req.user,'REGISTRAR_VENTA','ventas',sale.rows[0].id,{sucursal_id,total,fecha_venta:saleDate.day,fecha_registro:saleDate.today,fecha_anterior:saleDate.backdated,sesion_caja_id:saleCashId});
       // The transaction callback completed: a failed COMMIT acknowledgement may still mean a committed sale.
       saleCommitPossible=true;
       return sale.rows[0];

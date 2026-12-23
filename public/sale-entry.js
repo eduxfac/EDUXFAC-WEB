@@ -59,7 +59,18 @@
  toolbar.innerHTML='<label>Tipo de comprobante<select id="saleDocumentSelect" class="input"><option value="ORDEN">Orden</option><option value="BOLETA">Boleta</option><option value="FACTURA">Factura</option><option value="NOTA DE CREDITO">Nota de crédito</option><option value="COTIZACION">Cotización</option></select></label><label>Serie / Número<input class="input" value="Automático al emitir" readonly></label><label>Moneda<input class="input" value="Soles (PEN)" readonly></label><label>Fecha<input id="saleEntryDate" class="input" readonly></label>';
  flow.append(toolbar);$('saleDocumentSelect').value=$('saleDocType').value;
  $('saleDocumentSelect').onchange=()=>setSaleDocumentType($('saleDocumentSelect').value);
- $('saleEntryDate').value=new Intl.DateTimeFormat('es-PE',{timeZone:'America/Lima'}).format(new Date());
+ const dateInput=$('saleEntryDate');dateInput.type='date';
+ const dateHint=document.createElement('small');dateHint.setAttribute('role','status');dateInput.after(dateHint);
+ let dateScope='',observedDay='';
+ const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Lima',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+ function syncDate(reset=false){
+  const day=today(),admin=state.branches?.find(b=>b.id===state.branchId)?.rol==='Administrador',scope=state.user?.id+':'+state.branchId;
+  if(reset||scope!==dateScope||day!==observedDay||!admin||!dateInput.value)dateInput.value=day;
+  dateScope=scope;observedDay=day;dateInput.max=day;dateInput.readOnly=!admin;
+  dateHint.textContent=admin?(dateInput.value<day?'La venta y el cobro quedan en la fecha elegida. Si su caja está cerrada, se crea una sesión adicional para ese día.':'Administrador: puedes elegir hoy o una fecha anterior.'):'Vendedor: registro solo con fecha de hoy.';
+ }
+ window.webSaleDate={sync:syncDate,reset:()=>syncDate(true),payload:()=>{syncDate();if(!dateInput.value||!dateInput.checkValidity())throw Error('Seleccione una fecha válida, hasta hoy.');return {fecha:dateInput.value};},ensureCash:async()=>{const {fecha}=window.webSaleDate.payload();if(fecha<today())await window.webDailyCash.load();else await window.webDailyCash.ensure();}};
+ dateInput.onchange=()=>syncDate();syncDate();
  const newButton=$('saleClientNew');newButton.textContent='＋ Cliente nuevo';newButton.onclick=()=>window.openSaleCustomerDialog();
  $('checkout').textContent='Emitir';
  const preview=document.createElement('button');preview.type='button';preview.className='btn secondary';preview.textContent='Vista previa';

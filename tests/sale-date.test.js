@@ -1,0 +1,74 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+import {resolveSaleDate} from '../server/src/sale-date.js';
+import {createFixture,ids} from './helpers/initial-inventory-template-fixture.js';
+
+test('Fecha de venta: calendario y permisos',async()=>{
+ const db={query:async()=>({rows:[{dia:'2026-12-23'}]})};
+ for(const role of ['Administrador','Vendedor','Almacén'])assert.equal((await resolveSaleDate(db,role,undefined)).day,'2026-12-23');
+ assert.equal((await resolveSaleDate(db,'Administrador','2026-12-22')).backdated,true);
+ for(const role of ['Vendedor','Almacén'])await assert.rejects(resolveSaleDate(db,role,'2026-12-22'),{status:403});
+ for(const date of [null,'','2026-02-30','2026-13-01','23/12/2026','2026-12-24',{},'0000-01-01'])await assert.rejects(resolveSaleDate(db,'Administrador',date),{status:400});
+ assert.equal((await resolveSaleDate(db,'Administrador','2024-02-29')).day,'2024-02-29');
+});
+
+test('Selector de fecha: administrador, vendedor, cambio de sucursal y limpieza',async()=>{
+ const input={value:'',after(){},checkValidity:()=>true},hint={setAttribute(){}};
+ const state={user:{id:'test'},branchId:'admin',branches:[{id:'admin',rol:'Administrador'},{id:'seller',rol:'Cajero / Vendedor'}]};
+ const calls=[];const window={webDailyCash:{load:async()=>calls.push('load'),ensure:async()=>calls.push('ensure')}};const source=readFileSync(new URL('../public/sale-entry.js',import.meta.url),'utf8');
+ vm.runInNewContext(source.slice(source.indexOf(' const dateInput='),source.indexOf(' const newButton=')),{$:()=>input,document:{createElement:()=>hint},state,window,Intl,Date});
+ const today=input.value;assert.match(today,/^\d{4}-\d{2}-\d{2}$/);assert.equal(input.readOnly,false);assert.equal(input.max,today);
+ input.value='2024-01-01';input.onchange();assert.equal(window.webSaleDate.payload().fecha,'2024-01-01');assert.match(hint.textContent,/venta y el cobro quedan en la fecha elegida/);await window.webSaleDate.ensureCash();assert.deepEqual(calls,['load']);
+ state.branchId='seller';window.webSaleDate.sync();assert.equal(input.readOnly,true);assert.equal(input.value,today);
+ input.value='2024-01-01';assert.equal(window.webSaleDate.payload().fecha,today);
+ state.branchId='admin';window.webSaleDate.sync();assert.equal(input.readOnly,false);assert.equal(input.value,today);
+ input.value='2024-01-01';window.webSaleDate.reset();assert.equal(input.value,today);
+ await window.webSaleDate.ensureCash();assert.deepEqual(calls,['load','ensure']);
+});
+
+test('Venta y cobro anteriores HTTP/SQL: sesiones históricas, cierres y reintento',async t=>{
+ const f=await createFixture();t.after(()=>f.close());
+ await f.db.exec(readFileSync(new URL('../database/migrations/010_checkout_idempotencia.sql',import.meta.url),'utf8'));
+ await f.query('update lotes set costo_unitario=1 where producto_id=$1',[ids.productoA]);
+ const own=(route,body)=>f.request(route,{token:f.tokenA,...(body?{method:'POST',body}:{})});
+ const session=await own('/api/cash/open',{sucursal_id:ids.sucursalA,monto_apertura:0});assert.equal(session.status,201);
+ const dates=(await f.query("select (now() at time zone 'America/Lima')::date::text today,((now() at time zone 'America/Lima')::date-1)::text yesterday,((now() at time zone 'America/Lima')::date+1)::text tomorrow")).rows[0];
+ const body={sucursal_id:ids.sucursalA,sesion_caja_id:session.data.id,command_id:randomUUID(),fecha:dates.yesterday,tipo_comprobante:'ORDEN',items:[{producto_id:ids.productoA,cantidad:1,precio_unitario:10}],pagos:[{metodo:'Efectivo',monto:10}]};
+ const sale=await own('/api/sales',body);assert.equal(sale.status,201,JSON.stringify(sale.data));
+ const stored=(await f.query("select (created_at at time zone 'America/Lima')::date::text dia,sesion_caja_id from ventas where id=$1",[sale.data.id])).rows[0];assert.equal(stored.dia,dates.yesterday);assert.notEqual(stored.sesion_caja_id,session.data.id);
+ const historical=await own('/api/cash/sessions/'+stored.sesion_caja_id);assert.equal(historical.status,200);assert.equal(Number(historical.data.efectivo_esperado),10);assert.equal(Number(historical.data.metodos[0].ventas),10);
+ const movementDay=(await f.query("select (created_at at time zone 'America/Lima')::date::text dia from movimientos_caja where sesion_caja_id=$1",[stored.sesion_caja_id])).rows[0].dia;assert.equal(movementDay,dates.yesterday);
+ const history=await own('/api/cash/history?'+new URLSearchParams({sucursal_id:ids.sucursalA,fecha:dates.yesterday}));assert.equal(history.data.sesiones.length,1);assert.equal(history.data.sesiones[0].id,stored.sesion_caja_id);
+ const report=await own('/api/reports/center/sales?'+new URLSearchParams({sucursal_id:ids.sucursalA,desde:dates.yesterday,hasta:dates.yesterday}));assert.equal(report.status,200,JSON.stringify(report.data));assert.equal(Number(report.data.summary.ventas),10);
+ const dashboard=await own('/api/dashboard?sucursal_id='+ids.sucursalA);assert.equal(Number(dashboard.data.ventas_hoy),0);
+ const cash=await own('/api/cash/status?sucursal_id='+ids.sucursalA);assert.equal(Number(cash.data.current.efectivo_esperado),0);
+ const audit=(await f.query("select * from auditoria where entidad_id=$1 and accion='REGISTRAR_VENTA'",[sale.data.id])).rows[0];assert.ok(audit);assert.equal(JSON.stringify(audit).includes(dates.yesterday),true);
+ const replay=await own('/api/sales',body);assert.equal(replay.status,201);assert.equal(replay.data.id,sale.data.id);assert.equal((await f.query('select count(*)::int n from ventas')).rows[0].n,1);
+ assert.equal((await f.query('select count(*)::int n from movimientos_caja')).rows[0].n,1);
+ const second=await own('/api/sales',{...body,command_id:randomUUID()});assert.equal(second.status,201,JSON.stringify(second.data));assert.equal(second.data.sesion_caja_id,stored.sesion_caja_id);
+ const closed=await own('/api/cash/close',{sesion_caja_id:stored.sesion_caja_id,efectivo_contado:20});assert.equal(closed.status,200);assert.equal(Number(closed.data.efectivo_esperado),20);
+ const before=(await f.query('select * from sesiones_caja where id=$1',[stored.sesion_caja_id])).rows;
+ const third=await own('/api/sales',{...body,command_id:randomUUID()});assert.equal(third.status,201,JSON.stringify(third.data));assert.notEqual(third.data.sesion_caja_id,stored.sesion_caja_id);assert.notEqual(third.data.sesion_caja_id,session.data.id);
+ assert.deepEqual((await f.query('select * from sesiones_caja where id=$1',[stored.sesion_caja_id])).rows,before);
+ const todayClosed=await own('/api/cash/close',{sesion_caja_id:session.data.id,efectivo_contado:0});assert.equal(todayClosed.status,200);
+ const withoutToday=await own('/api/sales',{...body,sesion_caja_id:null,command_id:randomUUID()});assert.equal(withoutToday.status,201,JSON.stringify(withoutToday.data));assert.equal(withoutToday.data.sesion_caja_id,third.data.sesion_caja_id);
+ assert.equal((await own('/api/cash/status?sucursal_id='+ids.sucursalA)).data.current,null);
+ const sessionsBefore=(await f.query('select count(*)::int n from sesiones_caja')).rows[0].n;
+ const badPayment=await own('/api/sales',{...body,sesion_caja_id:null,command_id:randomUUID(),fecha:'2024-01-01',pagos:[{metodo:'Efectivo',monto:9}]});assert.equal(badPayment.status,400);
+ assert.equal((await f.query('select count(*)::int n from sesiones_caja')).rows[0].n,sessionsBefore);
+ const foreign=await own('/api/sales',{...body,sucursal_id:ids.sucursalA2,command_id:randomUUID()});assert.equal(foreign.status,403);
+ const reopened=await own('/api/cash/open',{sucursal_id:ids.sucursalA,monto_apertura:0});assert.equal(reopened.status,201);body.sesion_caja_id=reopened.data.id;
+ const future=await own('/api/sales',{...body,command_id:randomUUID(),fecha:dates.tomorrow});assert.equal(future.status,400);
+ const invalid=await own('/api/sales',{...body,command_id:randomUUID(),fecha:'2026-02-30'});assert.equal(invalid.status,400);
+ const conflict=await own('/api/sales',{...body,fecha:dates.today});assert.equal(conflict.status,409);
+ await f.query("update usuario_sucursal set rol_id=(select id from roles where nombre='Cajero / Vendedor') where usuario_id=$1 and sucursal_id=$2",[ids.usuarioA,ids.sucursalA]);
+ const denied=await own('/api/sales',{...body,command_id:randomUUID()});assert.equal(denied.status,403,JSON.stringify(denied.data));
+ const noCurrent=await own('/api/sales',{...body,sesion_caja_id:null,command_id:randomUUID(),fecha:dates.today});assert.equal(noCurrent.status,409);
+ const today=await own('/api/sales',{...body,command_id:randomUUID(),fecha:dates.today});assert.equal(today.status,201,JSON.stringify(today.data));
+ const defaultDate=await own('/api/sales',{...body,command_id:randomUUID(),fecha:undefined});assert.equal(defaultDate.status,201,JSON.stringify(defaultDate.data));
+ assert.equal((await f.query('select count(*)::int n from ventas')).rows[0].n,6);
+ const current=await own('/api/cash/status?sucursal_id='+ids.sucursalA);assert.equal(Number(current.data.current.efectivo_esperado),20);
+});
