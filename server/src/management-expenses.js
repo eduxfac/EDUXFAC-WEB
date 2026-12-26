@@ -1,6 +1,9 @@
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const fail=(status,message)=>{throw Object.assign(Error(message),{status});};
 const dateText=value=>value instanceof Date?value.toISOString().slice(0,10):String(value||'').slice(0,10);
+// PostgreSQL DATE is a calendar day, not a timestamp. Keep it as text at the
+// database boundary: pg otherwise parses midnight in the server's local zone.
+const expenseColumns='*,mes::text as mes,fecha_pago::text as fecha_pago';
 export const fixedExpenseLabels=Object.freeze(['ALQUILER DEL LOCAL','PERSONAL 1','PERSONAL 2','PERSONAL 3','PERSONAL 4','QUÍMICO FARMACÉUTICO','SERVICIO DE LUZ','SERVICIO DE INTERNET','SERVICIO DE AGUA','OTRO EDITABLE 1','OTRO EDITABLE 2','OTRO EDITABLE 3']);
 // Read-only projection. Each month inherits the last configured concept/amount,
 // while payment state and dates belong exclusively to that month.
@@ -64,16 +67,26 @@ export function registerManagementExpenses(app,{pool,tx,auth,branchAccess,audit}
   const b=req.body||{},v=expenseInput(b,{allowZero:true});
   if(!Number.isInteger(b.posicion)||b.posicion<1||b.posicion>10000||!Number.isInteger(b.version)||b.version<0||!Number.isInteger(b.origen_version)||b.origen_version<0||b.origen_id!=null&&!uuid.test(String(b.origen_id)))fail(400,'Posición o versión de gasto inválida.');
   const result=await tx(async db=>{
-   await access(db,req.user,b.sucursal_id);
-   // Serialize all monthly slot changes in this branch, including first save.
-   await db.query('select id from sucursales where id=$1 and empresa_id=$2 for update',[b.sucursal_id,req.user.empresa_id]);
-   const old=(await db.query(`select * from gastos_mensuales where empresa_id=$1 and sucursal_id=$2 and posicion=$3 and mes<=$4::date and anulado_at is null order by mes desc,id desc limit 1 for update`,[req.user.empresa_id,b.sucursal_id,b.posicion,v.mes])).rows[0];
+   const sourceBranch=b.sucursal_original_id??b.sucursal_id;
+   const sourceMonth=b.mes_original==null?v.mes:expenseInput({...b,mes:b.mes_original},{allowZero:true}).mes;
+   const moving=sourceBranch!==b.sucursal_id||sourceMonth!==v.mes;
+   // Lock both branches in stable order, and require administrator access to both.
+   for(const branch of [...new Set([sourceBranch,b.sucursal_id])].sort()){
+    await access(db,req.user,branch);
+    await db.query('select id from sucursales where id=$1 and empresa_id=$2 for update',[branch,req.user.empresa_id]);
+   }
+   const old=(await db.query(`select ${expenseColumns} from gastos_mensuales where empresa_id=$1 and sucursal_id=$2 and posicion=$3 and mes<=$4::date and anulado_at is null order by gastos_mensuales.mes desc,id desc limit 1 for update`,[req.user.empresa_id,sourceBranch,b.posicion,sourceMonth])).rows[0];
    if(b.posicion>12&&!old)fail(400,'Seleccione uno de los conceptos fijos disponibles.');
-   const sameMonth=old&&dateText(old.mes)===v.mes;
+   const sameMonth=old&&dateText(old.mes)===sourceMonth;
    if((sameMonth?old.version:0)!==b.version||(old?.id||null)!==(b.origen_id||null)||(old?.version||0)!==b.origen_version)fail(409,'El gasto fijo cambió. Actualice el reporte antes de guardar.');
-   const saved=sameMonth?await db.query(`update gastos_mensuales set concepto=$2,monto=$3,pagado=$4,fecha_pago=$5,observaciones=$6,version=version+1,updated_at=now(),actualizado_por=$7 where id=$1 returning *`,[old.id,v.concepto,v.monto,v.pagado,v.fecha_pago,v.observaciones,req.user.sub])
-    :await db.query(`insert into gastos_mensuales(empresa_id,sucursal_id,mes,posicion,concepto,monto,pagado,fecha_pago,observaciones,creado_por,actualizado_por) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10) returning *`,[req.user.empresa_id,b.sucursal_id,v.mes,b.posicion,v.concepto,v.monto,v.pagado,v.fecha_pago,v.observaciones,req.user.sub]);
-   await audit(db,req.user,'GUARDAR_GASTO_FIJO','gastos_mensuales',saved.rows[0].id,{anterior:old||null,nuevo:saved.rows[0],mes_nuevo:!sameMonth});return saved.rows[0];
+   if(moving){
+    const occupied=(await db.query('select id from gastos_mensuales where empresa_id=$1 and sucursal_id=$2 and mes=$3::date and posicion=$4 and anulado_at is null',[req.user.empresa_id,b.sucursal_id,v.mes,b.posicion])).rows[0];
+    if(occupied)fail(409,'Ya existe un gasto fijo en ese mes y sucursal. Edite su fila para no reemplazarlo.');
+    if(sameMonth)await db.query('update gastos_mensuales set anulado_at=now(),version=version+1,updated_at=now(),actualizado_por=$2 where id=$1',[old.id,req.user.sub]);
+   }
+   const saved=sameMonth&&!moving?await db.query(`update gastos_mensuales set concepto=$2,monto=$3,pagado=$4,fecha_pago=$5,observaciones=$6,version=version+1,updated_at=now(),actualizado_por=$7 where id=$1 returning ${expenseColumns}`,[old.id,v.concepto,v.monto,v.pagado,v.fecha_pago,v.observaciones,req.user.sub])
+    :await db.query(`insert into gastos_mensuales(empresa_id,sucursal_id,mes,posicion,concepto,monto,pagado,fecha_pago,observaciones,creado_por,actualizado_por) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10) returning ${expenseColumns}`,[req.user.empresa_id,b.sucursal_id,v.mes,b.posicion,v.concepto,v.monto,v.pagado,v.fecha_pago,v.observaciones,req.user.sub]);
+   await audit(db,req.user,moving?'REUBICAR_GASTO_FIJO':'GUARDAR_GASTO_FIJO','gastos_mensuales',saved.rows[0].id,{anterior:old||null,nuevo:saved.rows[0],mes_nuevo:!sameMonth,movido:moving,origen:{sucursal_id:sourceBranch,mes:sourceMonth}});return saved.rows[0];
   });res.json(result);
  }));
  app.post(path,auth,wrap(async(req,res)=>{
@@ -81,9 +94,9 @@ export function registerManagementExpenses(app,{pool,tx,auth,branchAccess,audit}
   const result=await tx(async db=>{
    await access(db,req.user,b.sucursal_id);
    const saved=await db.query(`insert into gastos_mensuales(id,empresa_id,sucursal_id,mes,concepto,monto,pagado,fecha_pago,observaciones,creado_por,actualizado_por)
-    values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10) on conflict(id) do nothing returning *`,[b.id,req.user.empresa_id,b.sucursal_id,v.mes,v.concepto,v.monto,v.pagado,v.fecha_pago,v.observaciones,req.user.sub]);
+    values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10) on conflict(id) do nothing returning ${expenseColumns}`,[b.id,req.user.empresa_id,b.sucursal_id,v.mes,v.concepto,v.monto,v.pagado,v.fecha_pago,v.observaciones,req.user.sub]);
    if(!saved.rows.length){
-    const existing=(await db.query(`select * from gastos_mensuales where id=$1 and empresa_id=$2 and sucursal_id=$3 and anulado_at is null`,[b.id,req.user.empresa_id,b.sucursal_id])).rows[0];
+    const existing=(await db.query(`select ${expenseColumns} from gastos_mensuales where id=$1 and empresa_id=$2 and sucursal_id=$3 and anulado_at is null`,[b.id,req.user.empresa_id,b.sucursal_id])).rows[0];
     if(!existing||dateText(existing.mes)!==v.mes||existing.concepto!==v.concepto||Number(existing.monto)!==Number(v.monto)||existing.pagado!==v.pagado||dateText(existing.fecha_pago)!==dateText(v.fecha_pago)||existing.observaciones!==v.observaciones)fail(409,'El gasto ya existe con otros datos. Vuelva a cargar el reporte.');
     return existing;
    }
@@ -93,15 +106,21 @@ export function registerManagementExpenses(app,{pool,tx,auth,branchAccess,audit}
  for(const [method,suffix] of [['put',''],['patch','/payment'],['delete','']])app[method](path+'/:id'+suffix,auth,wrap(async(req,res)=>{
   const b=req.body||{};if(!uuid.test(req.params.id)||!Number.isInteger(b.version)||b.version<1)fail(400,'Gasto o versión inválida.');
   const result=await tx(async db=>{
-   await access(db,req.user,b.sucursal_id);
-   const old=(await db.query('select * from gastos_mensuales where id=$1 and empresa_id=$2 and sucursal_id=$3 and anulado_at is null for update',[req.params.id,req.user.empresa_id,b.sucursal_id])).rows[0];
+   const sourceBranch=method==='put'?(b.sucursal_original_id??b.sucursal_id):b.sucursal_id;
+   for(const branch of [...new Set([sourceBranch,b.sucursal_id])].sort()){
+    await access(db,req.user,branch);
+    await db.query('select id from sucursales where id=$1 and empresa_id=$2 for update',[branch,req.user.empresa_id]);
+   }
+   const old=(await db.query(`select ${expenseColumns} from gastos_mensuales where id=$1 and empresa_id=$2 and sucursal_id=$3 and anulado_at is null for update`,[req.params.id,req.user.empresa_id,sourceBranch])).rows[0];
    if(!old)fail(404,'Gasto no encontrado.');if(old.version!==b.version)fail(409,'El gasto cambió. Actualice el reporte antes de guardar.');
    if(old.posicion!=null&&(method==='delete'||method==='put'))fail(400,'Edite el concepto fijo desde su fila. Para dejar de aplicarlo, guarde el monto en cero.');
-   const date=d=>d instanceof Date?d.toISOString().slice(0,10):String(d).slice(0,10);
-   const v=method==='delete'?null:expenseInput(method==='patch'?{...old,mes:date(old.mes).slice(0,7),pagado:b.pagado,fecha_pago:b.fecha_pago}:b,{allowZero:old.posicion!=null});
-   const updated=method==='delete'?await db.query('update gastos_mensuales set anulado_at=now(),version=version+1,updated_at=now(),actualizado_por=$2 where id=$1 returning *',[old.id,req.user.sub])
-    :await db.query('update gastos_mensuales set mes=$2,concepto=$3,monto=$4,pagado=$5,fecha_pago=$6,observaciones=$7,version=version+1,updated_at=now(),actualizado_por=$8 where id=$1 returning *',[old.id,v.mes,v.concepto,v.monto,v.pagado,v.fecha_pago,v.observaciones,req.user.sub]);
-   await audit(db,req.user,method==='delete'?'ANULAR_GASTO':method==='patch'?'PAGO_GASTO':'EDITAR_GASTO','gastos_mensuales',old.id,{anterior:old,nuevo:updated.rows[0]});return updated.rows[0];
+   const v=method==='delete'?null:expenseInput(method==='patch'?{...old,mes:dateText(old.mes).slice(0,7),pagado:b.pagado,fecha_pago:b.fecha_pago}:b,{allowZero:old.posicion!=null});
+   const moving=method==='put'&&sourceBranch!==b.sucursal_id;
+   if(moving)await db.query('update gastos_mensuales set anulado_at=now(),version=version+1,updated_at=now(),actualizado_por=$2 where id=$1',[old.id,req.user.sub]);
+   const updated=method==='delete'?await db.query(`update gastos_mensuales set anulado_at=now(),version=version+1,updated_at=now(),actualizado_por=$2 where id=$1 returning ${expenseColumns}`,[old.id,req.user.sub])
+    :moving?await db.query(`insert into gastos_mensuales(empresa_id,sucursal_id,mes,concepto,monto,pagado,fecha_pago,observaciones,creado_por,actualizado_por) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$9) returning ${expenseColumns}`,[req.user.empresa_id,b.sucursal_id,v.mes,v.concepto,v.monto,v.pagado,v.fecha_pago,v.observaciones,req.user.sub])
+    :await db.query(`update gastos_mensuales set mes=$2,concepto=$3,monto=$4,pagado=$5,fecha_pago=$6,observaciones=$7,version=version+1,updated_at=now(),actualizado_por=$8 where id=$1 returning ${expenseColumns}`,[old.id,v.mes,v.concepto,v.monto,v.pagado,v.fecha_pago,v.observaciones,req.user.sub]);
+   await audit(db,req.user,method==='delete'?'ANULAR_GASTO':method==='patch'?'PAGO_GASTO':'EDITAR_GASTO','gastos_mensuales',old.id,{anterior:old,nuevo:updated.rows[0],movido:moving});return updated.rows[0];
   });res.json(result);
  }));
 }

@@ -51,7 +51,7 @@ test('Fixed expenses recur in order with independent monthly payments and retain
   const f2=await createFixture();try{
    const before=[];
    for(const [concepto,monto] of [['AGUA',40],['ALQUILER LOCAL',1300],['PERSONAL YULISA',1250],['PERSONAL ANA MARIA',1000],['QUIMICO FARMACEUTICO',500],['LUZ',150],['INTERNET',80],['Extra uno',20],['Extra dos',30],['Extra tres',40],['Extra cuatro',50]]){
-    const r=(await f2.query(`insert into gastos_mensuales(empresa_id,sucursal_id,mes,concepto,monto,pagado,fecha_pago,creado_por,actualizado_por,created_at) values($1,$2,'2026-12-01',$3,$4,true,'2026-12-21',$5,$5,clock_timestamp()) returning *`,[ids.empresaA,ids.sucursalA,concepto,monto,ids.usuarioA])).rows[0];before.push(r);
+    const r=(await f2.query(`insert into gastos_mensuales(empresa_id,sucursal_id,mes,concepto,monto,pagado,fecha_pago,creado_por,actualizado_por,created_at) values($1,$2,'2026-12-01',$3,$4,true,'2026-12-21',$5,$5,'2026-12-01T00:00:00Z'::timestamptz+$6::int*interval '1 second') returning *`,[ids.empresaA,ids.sucursalA,concepto,monto,ids.usuarioA,before.length])).rows[0];before.push(r);
    }
    await f2.query("delete from eduxfac_migraciones where nombre='gastos_fijos_20261221'");const migration=await readFile(new URL('../database/migrations/023_gastos_fijos.sql',import.meta.url),'utf8');await f2.db.exec(migration);
    const after=(await f2.query('select * from gastos_mensuales order by created_at,id')).rows;

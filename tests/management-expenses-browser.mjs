@@ -5,7 +5,7 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {createFixture,ids} from './helpers/initial-inventory-template-fixture.js';
 if(process.platform!=='win32'||process.env.EDUXFAC_EXPENSE_BROWSER!=='synthetic-only')throw Error('Explicit synthetic browser test required');
-const out=path.resolve('../outputs/gastos-fijos-20261221'),profile=path.join(out,'browser-'+Date.now());mkdirSync(profile,{recursive:true});
+const out=path.resolve(process.env.EDUXFAC_EXPENSE_BROWSER_OUT||'../outputs/gastos-fijos-20261221'),profile=path.join(out,'browser-'+Date.now());mkdirSync(profile,{recursive:true});
 const f=await createFixture(),exceptions=[],checks=[];let chrome,ws,counter=0;const pending=new Map(),sleep=ms=>new Promise(r=>setTimeout(r,ms));
 try{
  const sale=(await f.query("insert into ventas(empresa_id,sucursal_id,subtotal,total,usuario_id,created_at) values($1,$2,18877.29,18877.29,$3,'2026-12-15 12:00:00-05') returning id",[ids.empresaA,ids.sucursalA,ids.usuarioA])).rows[0].id;
@@ -44,6 +44,16 @@ try{
  await ev("document.querySelector('[data-expense-edit]').click();document.getElementById('repFrom').dispatchEvent(new Event('change'))");assert.equal(await ev("document.getElementById('expenseModal').hidden"),true);assert.equal(await ev("document.getElementById('managementExpenses').hidden"),true);check('Filter changes clear stale expense controls');
  await ev("document.getElementById('repFrom').value='2027-01-01';document.getElementById('repTo').value='2027-01-28';await loadReportCenter()");
  assert.equal(await ev("document.getElementById('expenseTotal').textContent"),'S/ 8900.00');assert.equal(await ev("document.getElementById('expensePaid').textContent"),'Pagado: S/ 0.00');assert.equal(await ev("document.getElementById('expenseDetail').hidden"),true);check('Next month retains all configured amounts and resets payments');
+ await ev("document.getElementById('expenseAdd').click();document.querySelector('[data-expense-edit]').click()");
+ assert.deepEqual(await ev("['expenseBranch','expenseMonth','expenseAmount','expenseConcept','expenseIsPaid','expenseDate','expenseNotes'].map(id=>document.getElementById(id).disabled)"),[false,false,false,false,false,false,false]);
+ await ev("document.getElementById('expenseAmount').value='5500';document.getElementById('expenseConcept').value='ALQUILER CORREGIDO';document.getElementById('expenseNotes').value='Corrección sintética';document.getElementById('expenseIsPaid').checked=true;document.getElementById('expenseIsPaid').dispatchEvent(new Event('change'));document.getElementById('expenseDate').value='2027-01-30';document.getElementById('expenseForm').requestSubmit()");
+ await wait("document.getElementById('expenseTotal').textContent==='S/ 12400.00'");
+ await ev("document.querySelector('[data-expense-edit]').click()");assert.deepEqual(await ev("({amount:document.getElementById('expenseAmount').value,concept:document.getElementById('expenseConcept').value,paid:document.getElementById('expenseIsPaid').checked,date:document.getElementById('expenseDate').value,notes:document.getElementById('expenseNotes').value})"),{amount:'5500',concept:'ALQUILER CORREGIDO',paid:true,date:'2027-01-30',notes:'Corrección sintética'});
+ await ev("document.getElementById('expenseAmount').value='5600';document.getElementById('expenseForm').requestSubmit()");await wait("document.getElementById('expenseTotal').textContent==='S/ 12500.00'");check('All seven expense fields are editable and a paid rent increase can be saved and edited again');
+ await ev("document.querySelector('[data-expense-edit]').click();document.getElementById('expenseBranch').value="+JSON.stringify(ids.sucursalA2)+";document.getElementById('expenseMonth').value='2027-03';document.getElementById('expenseIsPaid').checked=false;document.getElementById('expenseIsPaid').dispatchEvent(new Event('change'));document.getElementById('expenseForm').requestSubmit()");
+ await wait("document.getElementById('expenseTotal').textContent==='S/ 8900.00'");
+ await ev("document.getElementById('repBranch').value="+JSON.stringify(ids.sucursalA2)+";document.getElementById('repFrom').value='2027-03-01';document.getElementById('repTo').value='2027-03-28';await loadReportCenter()");await wait("document.getElementById('expenseTotal').textContent==='S/ 5600.00'");
+ assert.equal(await ev("document.getElementById('expensePaid').textContent"),'Pagado: S/ 0.00');check('Changing branch and month persists the corrected expense at its destination');
  await ev("document.getElementById('expenseAdd').click();document.querySelector('[data-expense-edit]').click();state.permissions.reports.crear=false;window.dispatchEvent(new Event('eduxfac-permissions-changed'))");assert.equal(await ev("document.getElementById('expenseModal').hidden"),true);check('Actual permission revocation still closes the expense form');
  assert.deepEqual(exceptions,[]);writeFileSync(path.join(out,'BROWSER_RESULT.json'),JSON.stringify({passed:true,checks,exceptions,syntheticDatabase:true},null,2));
  await send('Browser.close').catch(()=>{});

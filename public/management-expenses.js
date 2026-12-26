@@ -25,12 +25,12 @@
   previousFocus=document.activeElement;editing=row;createId=row?.id||crypto.randomUUID();
   const branches=state.branches.filter(b=>b.rol==='Administrador');
   $('expenseBranch').innerHTML=branches.map(b=>'<option value="'+esc(b.id)+'">'+esc(b.nombre)+'</option>').join('');
-  $('expenseBranch').value=row?.sucursal_id||$('repBranch').value||state.branchId;$('expenseBranch').disabled=!!row;
+  $('expenseBranch').value=row?.sucursal_id||$('repBranch').value||state.branchId;$('expenseBranch').disabled=false;
   $('expenseMonth').value=row?.mes?.slice(0,7)||$('repFrom').value.slice(0,7)||today().slice(0,7);
-  $('expenseMonth').disabled=row.posicion!=null;$('expenseAmount').min=row.posicion!=null?'0':'0.01';
+  $('expenseMonth').disabled=false;$('expenseAmount').min=row.posicion!=null?'0':'0.01';
   $('expenseAmount').value=row?.monto??'';$('expenseConcept').value=row?.concepto||'';$('expenseNotes').value=row?.observaciones||'';
   $('expenseIsPaid').checked=!!row?.pagado;$('expenseDate').value=row?.fecha_pago||'';dateFields();
-  $('expenseFormTitle').textContent=row.posicion!=null?'Editar gasto fijo':'Editar gasto';$('expenseFormStatus').textContent=row.posicion!=null?'El concepto y monto se mantienen para los meses siguientes. Para dejar de aplicarlo, guarda el monto en cero.':'';modal.hidden=false;$('expenseConcept').focus();
+  $('expenseFormTitle').textContent=row.posicion!=null?'Editar gasto fijo':'Editar gasto';$('expenseFormStatus').textContent='Puedes corregir todos los campos. Al cambiar el mes o la sucursal, el gasto se guarda en el destino seleccionado.'+(row.posicion!=null?' El concepto y monto se mantienen para los meses siguientes; guarda cero y desmarca Pagado para dejar de aplicarlo.':'');modal.hidden=false;$('expenseConcept').focus();
  }
  function render(data){
   if(reportCenterType!=='management'||!Array.isArray(data?.expenses)){clear();return;}
@@ -61,7 +61,7 @@
  $('expenseForm').onsubmit=async e=>{
   e.preventDefault();if(saving)return;const snapshot=context;
   try{current();saving=true;$('expenseSave').disabled=true;
-   const body={id:createId,sucursal_id:$('expenseBranch').value,mes:$('expenseMonth').value,concepto:$('expenseConcept').value.trim(),monto:$('expenseAmount').value,pagado:$('expenseIsPaid').checked,fecha_pago:$('expenseIsPaid').checked?$('expenseDate').value:null,observaciones:$('expenseNotes').value,...(editing?{version:editing.version}:{})};
+   const body={id:createId,sucursal_id:$('expenseBranch').value,mes:$('expenseMonth').value,concepto:$('expenseConcept').value.trim(),monto:$('expenseAmount').value,pagado:$('expenseIsPaid').checked,fecha_pago:$('expenseIsPaid').checked?$('expenseDate').value:null,observaciones:$('expenseNotes').value,...(editing?{version:editing.version,sucursal_original_id:editing.sucursal_id,mes_original:editing.mes.slice(0,7)}:{})};
    const fixed=editing?.posicion!=null;
    await api('/api/management-expenses/'+(fixed?'fixed':editing.id),{method:'PUT',body:JSON.stringify(fixed?fixedBody(editing,body):body)});
    if(context===snapshot&&isCurrent()){modal.hidden=true;await loadReportCenter();$('expenseStatus').textContent='Gasto guardado. El resultado incluye todos los gastos registrados del mes.';}
