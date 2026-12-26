@@ -1,4 +1,4 @@
-const PATHS=new Set(['/api/products','/api/purchases/products','/api/auth/permissions']);
+const PATHS=new Set(['/api/products','/api/purchases/products','/api/auth/permissions','/api/products/search-index','/api/admin/products/search-index','/api/products/search-profit']);
 export const usesSearchReadScope=req=>req.method==='GET'&&PATHS.has(req.path);
 
 // Express next() does not await an async route. Wait for its response intent,

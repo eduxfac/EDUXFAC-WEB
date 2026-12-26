@@ -1,4 +1,6 @@
 import {salesDocumentFilter} from './sales-document-filter.js';
+import {registerProductSearchIndex} from './product-search-index.js';
+import {registerProductSearchProfit} from './product-search-profit.js';
 import {registerPurchaseCostEdit} from './purchase-cost-edit.js';
 import {latestPurchaseCostCtes} from './latest-purchase-cost.js';
 import {registerManagementExpenses,expenseAdministrator,managementExpenseCtes} from './management-expenses.js';
@@ -244,10 +246,14 @@ app.get('/api/bootstrap', requireAuth, async (req, res) => {
   res.json({ branches: branches.rows, report_branches:reportBranches.rows, user: uq.rows[0]||null, permissions, subscription_notice:subscriptionNotice(await getCompanyAccess(pool,req.user.empresa_id)), report_global: await canReportGlobally(pool,req.user),catalogo_por_sucursal:catalog?.catalogo_por_sucursal===true });
 });
 
+registerProductSearchIndex(app,{auth:requireAuth,pool,branchAccess:ensureBranchAccess});
+registerProductSearchProfit(app,{auth:requireAuth,pool,branchAccess:ensureBranchAccess});
 app.get(['/api/products','/api/purchases/products'], requireAuth, async (req, res) => {
   const branch = req.query.sucursal_id;
   if (!branch) return res.status(400).json({ error: 'sucursal_id es obligatorio.' });
   const q = String(req.query.q || '').trim();
+  const productId=String(req.query.product_id||'');
+  if(productId&&!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(productId))return res.status(400).json({error:'Producto inválido.'});
   const searchActiveIngredient = req.query.search_scope === 'ventas';
   const requestedOffset = Number.parseInt(req.query.offset || '0', 10);
   const offset = searchActiveIngredient ? Math.max(0, Math.min(Number.isFinite(requestedOffset) ? requestedOffset : 0, 1000000)) : 0;
@@ -256,12 +262,12 @@ app.get(['/api/products','/api/purchases/products'], requireAuth, async (req, re
   try { await ensureBranchAccess(pool, req.user, branch); } catch (error) { return res.status(error.status||400).json({error:error.message}); }
   const { rows } = await pool.query(
     `with matching_products as materialized (
-      select p.*, case when lower(coalesce(p.codigo_barras,''))=lower($3) or lower(coalesce(p.codigo_interno,''))=lower($3) or lower(coalesce(p.codigo_anterior,''))=lower($3) then 0
+      select p.*, case when $3='' then 0 when lower(coalesce(p.codigo_barras,''))=lower($3) or lower(coalesce(p.codigo_interno,''))=lower($3) or lower(coalesce(p.codigo_anterior,''))=lower($3) then 0
              when lower(p.nombre)=lower($3) then 1
              when p.nombre ilike $3||'%' then 2
              else 3 end search_priority
         from productos p
-      where p.tipo_item='PRODUCTO' and ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.empresa_id=$1 and ($2::uuid is not null or p.activo=true)
+      where p.tipo_item='PRODUCTO' and ($7::uuid is null or p.id=$7::uuid) and ($2::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$2 and ps.activo=true)) and p.empresa_id=$1 and ($2::uuid is not null or p.activo=true)
         and ($3='' or p.nombre ilike '%'||$3||'%' or p.codigo_interno ilike '%'||$3||'%' or coalesce(p.codigo_anterior,'') ilike '%'||$3||'%' or coalesce(p.codigo_barras,'') ilike '%'||$3||'%' or ($5::boolean and translate(coalesce(p.principio_activo,''),'ÁÉÍÓÚÜÑ','áéíóúüñ') ilike '%'||translate($3::text,'ÁÉÍÓÚÜÑ','áéíóúüñ')||'%'))
       order by search_priority,p.nombre,p.id
       limit $4 offset $6
@@ -281,7 +287,7 @@ app.get(['/api/products','/api/purchases/products'], requireAuth, async (req, re
                 (min(lot.fecha_vencimiento) filter (where lot.cantidad_disponible>0))::text fecha_vencimiento
            from lotes lot where lot.producto_id=p.id and lot.sucursal_id=$2
        ) l on true
-      order by p.search_priority,p.nombre,p.id`, [req.user.empresa_id, branch, q, limit, searchActiveIngredient, offset]
+      order by p.search_priority,p.nombre,p.id`, [req.user.empresa_id, branch, q, limit, searchActiveIngredient, offset,productId||null]
   );
   res.json(rows.map(p=>({...p,ganancia_porcentaje:Number(p.costo_compra)>0?(Number(p.precio)-Number(p.costo_compra))/Number(p.costo_compra)*100:null})));
 });
@@ -749,6 +755,10 @@ app.get('/api/admin/products', requireAuth, async (req,res)=>{
   try{await ensureBranchAccess(pool,req.user,branch);}catch(e){return res.status(e.status||400).json({error:e.message});}
   const includeInactive=String(req.query.include_inactive||'false')==='true';
   const q=String(req.query.q||'').trim();
+  const requestedLimit=Number.parseInt(req.query.limit||'5000',10);
+  const limit=Math.max(1,Math.min(Number.isFinite(requestedLimit)?requestedLimit:5000,5000));
+  const requestedOffset=Number.parseInt(req.query.offset||'0',10);
+  const offset=Math.max(0,Math.min(Number.isFinite(requestedOffset)?requestedOffset:0,1000000));
   const {rows}=await pool.query(`
     select p.id,p.codigo_interno,p.codigo_barras,p.nombre,p.principio_activo,p.concentracion,p.presentacion,p.unidad_medida,p.tipo_afectacion_igv,
            ps.stock_minimo,ps.stock_maximo,p.requiere_lote,ps.activo,p.categoria_id,c.nombre categoria,p.laboratorio_id,l.nombre laboratorio,
@@ -759,7 +769,7 @@ app.get('/api/admin/products', requireAuth, async (req,res)=>{
       from productos p join producto_sucursal ps on ps.producto_id=p.id and ps.sucursal_id=$4 left join categorias c on c.id=p.categoria_id left join laboratorios l on l.id=p.laboratorio_id
      where p.tipo_item='PRODUCTO' and ($4::uuid is null or exists(select 1 from producto_sucursal ps where ps.producto_id=p.id and ps.sucursal_id=$4)) and p.empresa_id=$1 and ($2 or ps.activo=true)
        and ($3='' or p.nombre ilike '%'||$3||'%' or p.codigo_interno ilike '%'||$3||'%' or coalesce(p.codigo_barras,'') ilike '%'||$3||'%')
-     order by p.nombre limit 5000`,[req.user.empresa_id,includeInactive,q,branch]);
+     order by p.nombre,p.id limit $5 offset $6`,[req.user.empresa_id,includeInactive,q,branch,limit,offset]);
   res.json(rows);
 });
 
