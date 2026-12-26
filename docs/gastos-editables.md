@@ -1,5 +1,7 @@
 # Corrección de gastos editables
 
+Publicado en `https://app.eduxfac.com` el 25/12/2026 a las 21:02 de Lima (26/12/2026 02:02 UTC). Respaldo verificado en `/home/eduxadmin/gastos-editables-20261226T015711Z`. Se verificaron salud, Reportes, hashes del script y HTML, CSP y rechazo de escritura anónima (401), tanto en acceso interno como público. No se modificaron importes ni registros reales, no se ejecutaron migraciones y los demás archivos de código permanecieron iguales. Evidencia local: `outputs/gastos-editables-20261225/STATUS.json`.
+
 El formulario de Reportes > Gerencial permite corregir monto, concepto, observaciones, estado y fecha de pago, mes y sucursal. Solo se ofrecen sucursales administradas por el usuario y el servidor verifica acceso tanto al origen como al destino.
 
 Se corrigió un conflicto falso al volver a guardar gastos fijos: node-postgres convierte DATE a medianoche local; en la zona CET del servidor, `toISOString()` transforma el primer día del mes en el último día del mes anterior. La comparación interpretaba el gasto guardado como heredado y rechazaba su versión. Las consultas de gastos ahora conservan mes y fecha de pago como texto de calendario. También se protege el mes en los pagos de gastos anteriores al esquema fijo.
