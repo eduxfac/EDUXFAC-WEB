@@ -394,7 +394,7 @@ app.get('/api/sales/today',requireAuth,async(req,res)=>{
   const where="v.empresa_id=$1 and v.sucursal_id=$2 and v.created_at >= ($3::date::timestamp at time zone 'America/Lima') and v.created_at < (($3::date+1)::timestamp at time zone 'America/Lima') and v.created_at<=$4::timestamptz";
   const total=Number((await c.query('select count(*) n from ventas v where '+where,params)).rows[0].n);
   const pages=Math.max(1,Math.ceil(total/20)),page=Math.min(requested,pages);
-  const rows=(await c.query("select v.id,v.created_at,v.numero,v.total,v.estado,to_char(v.created_at at time zone 'America/Lima','DD/MM/YYYY HH24:MI') fecha,coalesce(cl.nombres,'Consumidor final') cliente,u.nombre cajero from ventas v left join clientes cl on cl.id=v.cliente_id join usuarios u on u.id=v.usuario_id where "+where+' order by v.created_at desc,v.id desc limit 20 offset $5',[...params,(page-1)*20])).rows;
+  const rows=(await c.query("select v.id,v.created_at,v.numero,n.total,v.total total_original,(v.total-n.total)::numeric(14,2) total_devuelto,v.estado,to_char(v.created_at at time zone 'America/Lima','DD/MM/YYYY HH24:MI') fecha,coalesce(cl.nombres,'Consumidor final') cliente,u.nombre cajero from ventas v join reporte_ventas_netas n on n.id=v.id left join clientes cl on cl.id=v.cliente_id join usuarios u on u.id=v.usuario_id where "+where+' order by v.created_at desc,v.id desc limit 20 offset $5',[...params,(page-1)*20])).rows;
   await c.query('commit');res.json({rows,total,page,pages,page_size:20,date:clock.today,snapshot:clock.snapshot});
  }catch(e){if(c)await c.query('rollback');res.status(e.status||400).json({error:e.message});}finally{c?.release();}
 });
@@ -646,7 +646,7 @@ app.get('/api/sales/:id/receipt', requireAuth, async (req,res)=>{
         (select cd.costo_unitario from compra_detalles cd join compras c on c.anulada_at is null and c.id=cd.compra_id where cd.producto_id=vd.producto_id and c.sucursal_id=v.sucursal_id and cd.costo_unitario>0 and c.created_at<=v.created_at order by c.fecha desc,c.created_at desc,cd.id desc limit 1),
         (select mi.costo_unitario from movimientos_inventario mi where mi.producto_id=vd.producto_id and mi.sucursal_id=v.sucursal_id and mi.costo_unitario>0 and mi.created_at<=v.created_at and mi.tipo not in ('VENTA','AJUSTE_EXCEL_STOCK') order by mi.created_at desc,mi.id desc limit 1),
         (select l2.costo_unitario from lotes l2 where l2.producto_id=vd.producto_id and l2.sucursal_id=v.sucursal_id and l2.costo_unitario>0 order by case when l2.numero_lote='AJUSTE-EXCEL' then 1 else 0 end,l2.id desc limit 1),0) end::numeric(18,8) costo_snapshot,
-      vd.total,(vd.total-vd.cantidad*(case when vd.costo_snapshot>0 then vd.costo_snapshot else coalesce(nullif(vd.factor_unidades,0),1)*coalesce(
+      vd.importe_neto,vd.total,(vd.total-vd.cantidad*(case when vd.costo_snapshot>0 then vd.costo_snapshot else coalesce(nullif(vd.factor_unidades,0),1)*coalesce(
         (select mi0.costo_unitario from movimientos_inventario mi0 where mi0.referencia_tipo='VENTA' and mi0.referencia_id=v.id and mi0.producto_id=vd.producto_id and (vd.lote_id is null or mi0.lote_id=vd.lote_id) and mi0.costo_unitario>0 order by mi0.id desc limit 1),
         (select cd.costo_unitario from compra_detalles cd join compras c on c.anulada_at is null and c.id=cd.compra_id where cd.producto_id=vd.producto_id and c.sucursal_id=v.sucursal_id and cd.costo_unitario>0 and c.created_at<=v.created_at order by c.fecha desc,c.created_at desc,cd.id desc limit 1),
         (select mi.costo_unitario from movimientos_inventario mi where mi.producto_id=vd.producto_id and mi.sucursal_id=v.sucursal_id and mi.costo_unitario>0 and mi.created_at<=v.created_at and mi.tipo not in ('VENTA','AJUSTE_EXCEL_STOCK') order by mi.created_at desc,mi.id desc limit 1),
@@ -655,9 +655,21 @@ app.get('/api/sales/:id/receipt', requireAuth, async (req,res)=>{
     pool.query(`select metodo,monto,referencia from venta_pagos where venta_id=$1 order by id`,[req.params.id])
   ]);
   await ensureReturnsSchema(pool);
-  const rr=await pool.query(`select dd.venta_detalle_id,coalesce(sum(dd.cantidad),0)::numeric(14,3) cantidad from devolucion_venta_detalles dd join devoluciones_venta dv on dv.id=dd.devolucion_id where dv.venta_id=$1 group by dd.venta_detalle_id`,[req.params.id]);
-  const rm=new Map(rr.rows.map(x=>[x.venta_detalle_id,Number(x.cantidad)]));
-  d.rows.forEach(x=>{x.cantidad_devuelta=rm.get(x.venta_detalle_id)||0;x.cantidad_devolvible=Math.max(0,Number(x.cantidad)-x.cantidad_devuelta)});
+  const rr=await pool.query(`select dd.venta_detalle_id,coalesce(sum(dd.cantidad),0) cantidad,coalesce(sum(dd.monto),0)::numeric(14,2) monto from devolucion_venta_detalles dd join devoluciones_venta dv on dv.id=dd.devolucion_id where dv.venta_id=$1 group by dd.venta_detalle_id`,[req.params.id]);
+  const rm=new Map(rr.rows.map(x=>[x.venta_detalle_id,x]));
+  d.rows.forEach(x=>{
+    const returned=rm.get(x.venta_detalle_id);
+    x.cantidad_devuelta=Number(returned?.cantidad||0);
+    x.cantidad_devolvible=Math.max(0,Number(x.cantidad)-x.cantidad_devuelta);
+    x.cantidad_neta=x.cantidad_devolvible;
+    x.total_original=Number(x.importe_neto??x.total);
+    x.total_devuelto=Number(returned?.monto||0);
+    x.total_neto=money(x.total_original-x.total_devuelto);
+    x.utilidad_neta=money(x.total_neto-x.cantidad_neta*Number(x.costo_snapshot||0));
+  });
+  h.rows[0].total_original=Number(h.rows[0].total);
+  h.rows[0].total_devuelto=money(rr.rows.reduce((sum,x)=>sum+Number(x.monto),0));
+  h.rows[0].total_neto=money(h.rows[0].total_original-h.rows[0].total_devuelto);
   let sunat=null;
   if(!detailOnly&&process.env.CPE_API_URL&&process.env.NODE_ENV!=='test')sunat=(await pool.query('SELECT id,documento_id,estado,error FROM sunat_outbox WHERE empresa_id=$1 AND venta_id=$2',[req.user.empresa_id,req.params.id])).rows[0]||null;
   res.json({venta:h.rows[0],items:d.rows,pagos:p.rows,sunat});
