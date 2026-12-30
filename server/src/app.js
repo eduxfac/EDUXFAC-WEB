@@ -178,6 +178,7 @@ app.use(async (req, res, next) => {
       if(req.path.startsWith('/api/reports/center/')||req.path==='/api/reports/sales-options'||req.path.startsWith('/api/export/')&&req.body?.report_scope===true){
         req.reportScope=await resolveReportScope(pool,req.user,req.path.startsWith('/api/export/')?req.body:req.query,{branchAccess:ensureBranchAccess});
       }
+      if(req.path==='/api/inventory/expiry-history' && (typeof req.query.sucursal_id!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(req.query.sucursal_id)))return res.status(400).json({error:'Sucursal inválida.'});
       if(!(await guardFinancial(pool,req,res)))return;
       return next();
     } catch (e) {

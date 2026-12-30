@@ -7,6 +7,26 @@ export function validExpiry(value) {
 }
 
 export function registerLotExpiry(app, {auth, tx, branchAccess, audit}) {
+  app.get('/api/inventory/expiry-history',auth,async(req,res)=>{
+    try {
+      const rows=await tx(async db=>{
+        const branch=req.query.sucursal_id;
+        if (!uuid.test(branch||'')) throw fail('Sucursal inválida.');
+        await branchAccess(db,req.user,branch);
+        return (await db.query(`select a.id::text id,a.created_at,
+          p.nombre producto,p.codigo_interno codigo,u.nombre usuario,
+          a.detalle->>'numero_lote' lote,a.detalle->>'fecha_anterior' fecha_anterior,
+          a.detalle->>'fecha_nueva' fecha_nueva,a.detalle->>'motivo' motivo
+          from auditoria a
+          left join productos p on p.id::text=a.detalle->>'producto_id' and p.empresa_id=a.empresa_id
+          left join usuarios u on u.id=a.usuario_id and u.empresa_id=a.empresa_id
+          where a.empresa_id=$1 and a.accion='CORREGIR_VENCIMIENTO_LOTE'
+            and a.entidad='lotes' and a.detalle->>'sucursal_id'=$2
+          order by a.created_at desc,a.id desc`,[req.user.empresa_id,branch])).rows;
+      });
+      res.json(rows);
+    } catch(error) {res.status(error.status||400).json({error:error.message});}
+  });
   async function admin(db,user,branch) {
     if (!uuid.test(branch || '')) throw fail('Sucursal inválida.');
     const access = await branchAccess(db,user,branch);

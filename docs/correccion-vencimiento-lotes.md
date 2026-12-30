@@ -29,6 +29,10 @@ Auditoría: `CORREGIR_VENCIMIENTO_LOTE`, entidad `lotes`, con usuario y fecha/ho
 del registro, sucursal, producto, lote, fecha anterior, fecha nueva y motivo.
 No requiere migraciones ni instaladores.
 
+Desde el 30/12/2026 a las 17:37 (Lima), las correcciones también aparecen
+en el historial de movimientos de Inventario, incluidos registros anteriores.
+Detalle en `docs/historial-vencimientos.md`.
+
 Despliegue: respaldo de los archivos y copia PostgreSQL validada con
 `pg_restore --list` y SHA256 en
 `/home/eduxadmin/lot-expiry-20261230-1798669399649`.
