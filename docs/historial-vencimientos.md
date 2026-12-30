@@ -11,6 +11,13 @@ El filtro Movimiento incorpora «Correcciones de vencimiento». Los filtros
 de fechas y producto también se aplican. La exportación CSV compatible con
 Excel contiene las mismas filas filtradas y las columnas de lote y fechas.
 
+Desde el 30/12/2026 a las 18:18 (Lima), los filtros se aplican al pulsar
+«Buscar», ubicado inmediatamente antes de «Limpiar filtros». Editar fechas,
+producto o movimiento no modifica los resultados hasta pulsar ese botón.
+La exportación utiliza los últimos filtros aplicados. «Limpiar filtros»
+restaura todos los movimientos; un intervalo Desde mayor que Hasta se rechaza
+sin reemplazar los resultados anteriores.
+
 El endpoint GET `/api/inventory/expiry-history?sucursal_id=...` consulta
 los registros existentes de `CORREGIR_VENCIMIENTO_LOTE` en auditoría,
 con validación de sesión, permiso de lectura de Inventario, empresa y
@@ -37,3 +44,11 @@ No se modificaron registros ni se ejecutaron migraciones durante el despliegue.
 
 Evidencia: `../outputs/expiry-history-20261230/DEPLOYMENT_RESULT.json` y
 `../outputs/expiry-history-20261230/BROWSER_RESULT.json`.
+
+Publicación del botón Buscar: solo `public/index.html`; verificación interna
+y pública HTTP 200, hash y CSP válidos, servicio activo y resto de fuente
+intacta. Respaldo de HTML y PostgreSQL verificado:
+`/home/eduxadmin/history-search-button-20261230-1798672686675`.
+Ocho comprobaciones del navegador sintético aprobadas.
+Evidencia: `../outputs/history-search-button-20261230/DEPLOYMENT_RESULT.json`
+y `history-search-button.png` en esa misma carpeta.

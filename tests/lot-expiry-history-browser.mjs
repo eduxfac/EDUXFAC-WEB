@@ -47,16 +47,16 @@ try{
  assert.match(await ev("$('inventoryHistoryRows').textContent"),/Sin registro/);
  assert.match(await ev("$('inventoryHistoryRows').textContent"),/29\/02\/2028/);
  assert.match(await ev("$('inventoryHistoryRows').textContent"),/Usuario A/);
- await ev("saveInventoryHistoryItem({fecha_iso:new Intl.DateTimeFormat('en-CA',{timeZone:'America/Lima',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()),fecha:'Prueba local',producto:'Producto manual',codigo:'LOCAL',tipo:'AUMENTO',cantidad:3,stock_anterior:1,stock_nuevo:4,motivo:'Conteo sintetico',usuario:'Usuario A'});$('inventoryHistoryType').value='VENCIMIENTO';renderInventoryHistory()");
+ await ev("saveInventoryHistoryItem({fecha_iso:new Intl.DateTimeFormat('en-CA',{timeZone:'America/Lima',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()),fecha:'Prueba local',producto:'Producto manual',codigo:'LOCAL',tipo:'AUMENTO',cantidad:3,stock_anterior:1,stock_nuevo:4,motivo:'Conteo sintetico',usuario:'Usuario A'});$('inventoryHistoryType').value='VENCIMIENTO';$('inventoryHistoryFind').click()");
  assert.equal(await ev("$('inventoryHistoryRows').rows.length"),1);
  assert.equal(await ev("$('inventoryHistoryRows').rows[0].cells[3].textContent"),'—');
  await ev("window.historyBlob=null;window.originalCreateUrl=URL.createObjectURL;URL.createObjectURL=b=>{window.historyBlob=b;return originalCreateUrl(b)};exportInventoryHistoryCsv()");
  const csv=await ev('await historyBlob.text()');assert.match(csv,/Vencimiento anterior/);assert.match(csv,/29\/02\/2028/);assert.doesNotMatch(csv,/Producto manual/);
- await ev("URL.createObjectURL=originalCreateUrl;$('inventoryHistorySearch').value='no existe';renderInventoryHistory()");
+ await ev("URL.createObjectURL=originalCreateUrl;$('inventoryHistorySearch').value='no existe';$('inventoryHistoryFind').click()");
  assert.match(await ev("$('inventoryHistoryRows').textContent"),/No hay movimientos/);
- await ev("$('inventoryHistorySearch').value='';$('inventoryHistoryType').value='AUMENTO';renderInventoryHistory()");
+ await ev("$('inventoryHistorySearch').value='';$('inventoryHistoryType').value='AUMENTO';$('inventoryHistoryFind').click()");
  assert.match(await ev("$('inventoryHistoryRows').textContent"),/Producto manual/);
- await ev("$('inventoryHistoryType').value='';renderInventoryHistory()");
+ await ev("$('inventoryHistoryType').value='';$('inventoryHistoryFind').click()");
  check('History shows audited dates and actor, preserves manual stock rows, and exports the selected filter');
 
  await ev("$('lotExpiryValue').value='2029-01-01';$('lotExpiryReason').value='Conflicto sintetico'");
@@ -73,6 +73,8 @@ try{
  await ev("state.cashPromptSkipped=true;hideCashWelcome();await showModule('inventory');await loadInventoryProducts()");
  await wait("$('inventoryHistoryRows').textContent.includes('Corrección de vencimiento')");
  check('Reload restores corrections from the server audit');
+ await ev("$('inventoryHistoryFind').scrollIntoView({block:'center'})");
+ await send('Page.captureScreenshot',{format:'png'}).then(r=>writeFileSync(path.join(out,'history-search-button.png'),Buffer.from(r.data,'base64')));
  await ev("state.branchId="+JSON.stringify(ids.sucursalA2)+";await loadInventoryProducts()");
  assert.doesNotMatch(await ev("$('inventoryHistoryRows').textContent"),/Corrección de vencimiento|Producto manual/);
  check('Switching branch clears the previous branch history');
