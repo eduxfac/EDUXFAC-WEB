@@ -257,7 +257,8 @@ app.get('/api/bootstrap', requireAuth, async (req, res) => {
   res.json({ branches: branches.rows, report_branches:reportBranches.rows, user: uq.rows[0]||null, permissions, subscription_notice:subscriptionNotice(await getCompanyAccess(pool,req.user.empresa_id)), report_global: await canReportGlobally(pool,req.user),catalogo_por_sucursal:catalog?.catalogo_por_sucursal===true });
 });
 
-app.get(['/api/products','/api/purchases/products'], requireAuth, async (req, res) => {
+app.get(['/api/products','/api/purchases/products','/api/inventory/products'], requireAuth, async (req, res) => {
+  const inventoryView=req.path==='/api/inventory/products';
   const branch = req.query.sucursal_id;
   if (!branch) return res.status(400).json({ error: 'sucursal_id es obligatorio.' });
   const q = String(req.query.q || '').trim();
@@ -285,6 +286,7 @@ app.get(['/api/products','/api/purchases/products'], requireAuth, async (req, re
             coalesce(lc.costo_unitario,0)::numeric(18,8) costo_compra,
             coalesce(l.stock,0)::numeric(14,3) stock,
             l.fecha_vencimiento fecha_vencimiento,
+            ${inventoryView?"coalesce(l.lotes,'[]'::jsonb) lotes,":''}
             exists(select 1 from precios_producto pe where pe.producto_id=p.id and pe.vigente_hasta is null and (pe.sucursal_id=$2 or pe.sucursal_id is null) and pe.factor_unidades>1) has_equivalencias
        from matching_products p
        left join latest_cost lc on lc.producto_id=p.id
@@ -292,6 +294,7 @@ app.get(['/api/products','/api/purchases/products'], requireAuth, async (req, re
        left join lateral (
          select sum(lot.cantidad_disponible) stock,
                 (min(lot.fecha_vencimiento) filter (where lot.cantidad_disponible>0))::text fecha_vencimiento
+                ${inventoryView?",jsonb_agg(jsonb_build_object('id',lot.id,'numero_lote',lot.numero_lote,'fecha_vencimiento',lot.fecha_vencimiento::text) order by lot.fecha_vencimiento nulls last,lot.numero_lote nulls last,lot.id) lotes":''}
            from lotes lot where lot.producto_id=p.id and lot.sucursal_id=$2
        ) l on true
       order by p.search_priority,p.nombre,p.id`, [req.user.empresa_id, branch, q, limit, searchActiveIngredient, offset]
