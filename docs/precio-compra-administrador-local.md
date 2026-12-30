@@ -1,9 +1,12 @@
 # Corrección del precio de compra — desarrollo local
 
 Disponible en Productos → Editar → Precio de compra → Modificar precio de compra.
-Solo el usuario con rol Administrador en la sucursal seleccionada puede consultar
-los lotes de este editor y guardar su corrección. Los permisos delegados de
-productos o información financiera no habilitan esta operación.
+Desde el 30/12/2026 a las 17:53 (Lima), también se puede autorizar a vendedores
+con el permiso específico «Modificar costo de compra». Incluye un botón directo
+en Inventario actual que abre el editor sin necesitar edición general de
+productos. El Administrador mantiene acceso en su sucursal. Los permisos
+generales de productos o de información financiera no habilitan la corrección
+por sí solos. Detalle: `docs/permisos-correcciones-lotes.md`.
 
 Seleccionar el lote con existencias, ingresar el nuevo costo por unidad y explicar
 el motivo. Se admiten precios positivos con hasta ocho decimales; por ejemplo,

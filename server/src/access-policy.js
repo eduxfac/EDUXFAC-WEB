@@ -1,5 +1,7 @@
 // Every API family is explicitly mapped; unknown operations fail closed.
 export function routePermission(method, path, body = {}, permissions = {}) {
+  if (/^\/api\/inventory\/products\/[^/]+\/lots$/.test(path)||/^\/api\/inventory\/lots\/[^/]+\/expiry$/.test(path)) return ['lotExpiryEdit','editar'];
+  if (/^\/api\/admin\/products\/[^/]+\/purchase-cost$/.test(path)) return ['purchaseCostEdit','editar'];
   const action = method === 'GET' || method === 'HEAD' ? 'ver' : method === 'DELETE' ? 'eliminar' : method === 'POST' ? 'crear' : 'editar';
   // A purchasing reader can open the same document from Compras or Reportes.
   // The handler still validates the document's company and assigned branch.

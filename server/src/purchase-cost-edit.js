@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {requireLotCorrection} from './lot-correction-access.js';
 import {prepareStockCosts,reconcileStockCosts} from './stock-cost.js';
 
 const fail=(status,message)=>{throw Object.assign(new Error(message),{status});};
@@ -7,12 +8,7 @@ const decimal=(value,label)=>{
  return String(value);
 };
 export async function requireCostAdministrator(db,user,branch){
- const role=(await db.query(`select r.nombre from usuario_sucursal us
- join usuarios u on u.id=us.usuario_id and u.activo=true
- join sucursales s on s.id=us.sucursal_id and s.activo=true and s.empresa_id=u.empresa_id
- join roles r on r.id=us.rol_id
- where us.usuario_id=$1 and s.id=$2 and s.empresa_id=$3`,[user.sub,branch,user.empresa_id])).rows;
- if(!role.some(r=>r.nombre==='Administrador'))fail(403,'Solo el Administrador de esta sucursal puede modificar el precio de compra.');
+ await requireLotCorrection(db,user,branch,'purchaseCostEdit');
 }
 async function ownProduct(db,user,product,branch){
  const found=await db.query(`select p.id from productos p join producto_sucursal ps on ps.producto_id=p.id

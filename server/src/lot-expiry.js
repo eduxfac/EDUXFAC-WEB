@@ -1,3 +1,4 @@
+import {requireLotCorrection} from './lot-correction-access.js';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const fail = (message, status=400) => Object.assign(new Error(message), {status});
 export function validExpiry(value) {
@@ -27,15 +28,15 @@ export function registerLotExpiry(app, {auth, tx, branchAccess, audit}) {
       res.json(rows);
     } catch(error) {res.status(error.status||400).json({error:error.message});}
   });
-  async function admin(db,user,branch) {
+  async function authorizeCorrection(db,user,branch) {
     if (!uuid.test(branch || '')) throw fail('Sucursal inválida.');
-    const access = await branchAccess(db,user,branch);
-    if (access.rol !== 'Administrador') throw fail('Solo el administrador de esta sucursal puede corregir vencimientos.',403);
+    await branchAccess(db,user,branch);
+    await requireLotCorrection(db,user,branch,'lotExpiryEdit');
   }
   app.get('/api/inventory/products/:id/lots',auth,async(req,res)=>{
     try {
       const result = await tx(async db=>{
-        await admin(db,req.user,req.query.sucursal_id);
+        await authorizeCorrection(db,req.user,req.query.sucursal_id);
         if (!uuid.test(req.params.id)) throw fail('Producto inválido.');
         return (await db.query(`select l.id,l.numero_lote,l.fecha_vencimiento::text fecha_vencimiento,l.cantidad_disponible
           from lotes l join productos p on p.id=l.producto_id
@@ -49,7 +50,7 @@ export function registerLotExpiry(app, {auth, tx, branchAccess, audit}) {
     try {
       const b=req.body||{};
       const result=await tx(async db=>{
-        await admin(db,req.user,b.sucursal_id);
+        await authorizeCorrection(db,req.user,b.sucursal_id);
         if (!uuid.test(req.params.id)) throw fail('Lote inválido.');
         if (!validExpiry(b.fecha_vencimiento)) throw fail('Ingresa una fecha de vencimiento válida.');
         if (!Object.hasOwn(b,'fecha_anterior') || (b.fecha_anterior!==null && !validExpiry(b.fecha_anterior))) throw fail('Debes enviar la fecha anterior del lote.');

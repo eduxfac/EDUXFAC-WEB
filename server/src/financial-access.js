@@ -32,6 +32,7 @@ export async function guardFinancial(db,req,res){
  // The module permission has already been checked by the API middleware.
  // Delegated purchasing includes its operational costs, not profit or global reporting.
  if(['purchases','replenishment'].includes(req.authorizedOperation?.[0]))access.cost=true;
+ if(req.authorizedOperation?.[0]==='purchaseCostEdit')access.cost=true;
  if(p.startsWith('/api/export/')&&!access.profit){req.body=sanitizeFinancialExport(req.body||{},access);const sections=req.body.blocks||[req.body];if(!sections.some(b=>Array.isArray(b.headers)&&b.headers.length)){res.status(403).json({error:'No hay columnas autorizadas para exportar.',code:'FINANCIAL_EXPORT_DENIED'});return false;}}
  if(p==='/api/inventory/export.xlsx'&&!access.cost){res.status(403).json({error:'Utilice la exportación autorizada del reporte de inventario.',code:'FINANCIAL_EXPORT_DENIED'});return false;}
  if(!access.cost&&(/^\/api\/reports\/(audit|purchases\/|center\/(purchases|suppliers|management))/.test(p)||p.startsWith('/api/purchases')||p.startsWith('/api/purchase-orders')||/^\/api\/purchasing\/(supplier-history|cost-history)/.test(p))){res.status(403).json({error:'No tiene autorización para este reporte financiero.',code:'FINANCIAL_REPORT_DENIED'});return false;}

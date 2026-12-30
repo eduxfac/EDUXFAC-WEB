@@ -1,5 +1,6 @@
 import {salesDocumentFilter} from './sales-document-filter.js';
 import {registerPurchaseCostEdit} from './purchase-cost-edit.js';
+import {requireLotCorrection} from './lot-correction-access.js';
 import {latestPurchaseCostCtes} from './latest-purchase-cost.js';
 import {registerManagementExpenses,expenseAdministrator,managementExpenseCtes} from './management-expenses.js';
 import {detailedItem,insertDetailedItem,saleConceptJoin} from './detailed-items.js';
@@ -99,7 +100,7 @@ async function ensureBranchAccess(db, user, branchId) {
 }
 
 
-const PERMISSION_MODULES=['dashboard','sales','productsAdmin','services','inventory','purchases','suppliers','customers','cash','alerts','replenishment','transfers','reports','usersAdmin','settings','financialCost','financialProfit'];
+const PERMISSION_MODULES=['dashboard','sales','productsAdmin','services','inventory','purchases','suppliers','customers','cash','alerts','replenishment','transfers','reports','usersAdmin','settings','financialCost','financialProfit','lotExpiryEdit','purchaseCostEdit'];
 async function ensureUserPermissions(db){
   if(runtimeSchemaReady) return;
   await db.query(`create table if not exists usuario_permisos(
@@ -121,9 +122,13 @@ function allPermissions(value=true){
   return Object.fromEntries(PERMISSION_MODULES.map(m=>[m,{ver:value,crear:value,editar:value,eliminar:value}]));
 }
 async function effectivePermissions(db,user){
-  if(await isAdminUser(db,user.sub)) return allPermissions(true);
   await ensureUserPermissions(db);
   const q=await db.query(`select modulo,puede_ver,puede_crear,puede_editar,puede_eliminar from usuario_permisos where usuario_id=$1`,[user.sub]);
+  if(await isAdminUser(db,user.sub)) {
+    const out=allPermissions(true);
+    for(const key of ['lotExpiryEdit','purchaseCostEdit']){const granted=q.rows.some(r=>r.modulo===key&&r.puede_editar===true);out[key]={ver:granted,editar:granted,crear:false,eliminar:false};}
+    return out;
+  }
   if(q.rows.length){
     const out=allPermissions(false);
     for(const r of q.rows) if(out[r.modulo]) out[r.modulo]={ver:r.puede_ver,crear:r.puede_crear,editar:r.puede_editar,eliminar:r.puede_eliminar};
@@ -162,7 +167,12 @@ app.use(async (req, res, next) => {
       if(req.path.startsWith('/api/export/')){const supplied=req.body?.sucursal_id??req.query.sucursal_id;if(supplied)await ensureBranchAccess(pool,req.user,supplied);}
       const permissions = await effectivePermissions(pool, req.user);
       const rule = routePermission(req.method, req.path, req.body, permissions);
-      if (!rule || !permissions[rule[0]]?.ver || !permissions[rule[0]]?.[rule[1]]) {
+      const correction=rule&&['lotExpiryEdit','purchaseCostEdit'].includes(rule[0]);
+      if(correction){
+        if(!permissions.inventory?.ver)return res.status(403).json({error:'No tienes permiso para ver Inventario.'});
+        await requireLotCorrection(pool,req.user,req.query.sucursal_id||req.body?.sucursal_id,rule[0]);
+      }
+      if (!rule || !correction&&(!permissions[rule[0]]?.ver || !permissions[rule[0]]?.[rule[1]])) {
         return res.status(403).json({ error: 'No tienes permiso para esta operación.' });
       }
       authorizedOperations.set(req.user,rule);
@@ -1256,7 +1266,9 @@ app.put('/api/admin/users/:id/permissions', requireAuth, async (req,res)=>{
     const u=await pool.query(`select id from usuarios where id=$1 and empresa_id=$2`,[req.params.id,req.user.empresa_id]);
     if(!u.rows[0])return res.status(404).json({error:'Usuario no encontrado.'});
     if(await isAdminUser(pool,req.params.id))return res.status(400).json({error:'Los permisos del Administrador son acceso total y no se pueden restringir.'});
-    const permissions=req.body?.permissions||{};
+    const permissions={...(req.body?.permissions||{})};
+    for(const key of ['lotExpiryEdit','purchaseCostEdit']){const enabled=permissions[key]?.editar===true;permissions[key]={ver:enabled,editar:enabled,crear:false,eliminar:false};}
+    if(permissions.lotExpiryEdit.editar||permissions.purchaseCostEdit.editar)permissions.inventory={...permissions.inventory,ver:true};
     await tx(async c=>{
       await ensureUserPermissions(c);
       // Serialize the complete permission set, including a user's first save.

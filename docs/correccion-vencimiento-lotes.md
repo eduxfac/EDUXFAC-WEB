@@ -8,10 +8,12 @@ En **Inventario → Inventario actual**, buscar el producto y pulsar
 y confirmar con **Guardar vencimiento**. Incluye lotes del inventario inicial,
 sin fecha, agotados y con vencimiento lejano; no depende del filtro de Alertas.
 
-La acción solo se muestra al Administrador de la sucursal seleccionada.
-Ambos endpoints verifican en la base el rol exacto en esa sucursal, además
-de sesión, permisos de inventario, empresa y acceso a sucursal. Tener permisos
-delegados de edición o ser administrador de otra sucursal no habilita la acción.
+Desde el 30/12/2026 a las 17:53 (Lima), la acción también se puede habilitar
+a vendedores mediante el permiso específico «Modificar fecha de vencimiento».
+Ambos endpoints verifican en la base el rol en la sucursal o el permiso explícito,
+además de sesión, lectura de Inventario, empresa y acceso a sucursal.
+La edición general de inventario o ser administrador de otra sucursal no
+habilita la acción por sí sola. Ver `docs/permisos-correcciones-lotes.md`.
 
 La corrección modifica únicamente `lotes.fecha_vencimiento`. Conserva stock,
 costo, número de lote, movimientos y documentos históricos. La fecha operativa

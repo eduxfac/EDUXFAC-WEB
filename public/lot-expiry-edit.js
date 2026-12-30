@@ -1,6 +1,7 @@
 (function(){
  'use strict';
- window.createLotExpiryEditor=function({api,branch,isAdmin,confirm,refresh}){
+ window.createLotExpiryEditor=function({api,branch,isAdmin,canEdit,confirm,refresh}){
+  const allowed=canEdit||isAdmin;
   const box=document.createElement('dialog');
   box.id='lotExpiryDialog';box.setAttribute('aria-labelledby','lotExpiryTitle');
   box.style.cssText='width:min(560px,94vw);max-height:90vh;overflow:auto;border:1px solid #d8e7ff;border-radius:14px;padding:24px';
@@ -8,7 +9,7 @@
   document.body.appendChild(box);
   const el=id=>box.querySelector('#'+id),status=el('lotExpiryStatus'),save=el('lotExpirySave');
   let context=null,lots=[],busy=false;
-  const valid=c=>c&&context===c&&branch()===c.branch&&isAdmin();
+  const valid=c=>c&&context===c&&branch()===c.branch&&allowed();
   function clear(){context=null;lots=[];box.close();}
   function showLot(){const lot=lots.find(l=>l.id===el('lotExpiryLot').value);el('lotExpiryCurrent').textContent=lot?'Fecha actual: '+(lot.fecha_vencimiento||'Sin registro')+' · Stock: '+lot.cantidad_disponible:'';el('lotExpiryValue').value=lot?.fecha_vencimiento||'';save.disabled=!lot||busy;}
   el('lotExpiryLot').onchange=()=>{showLot();status.textContent='';};
@@ -35,7 +36,7 @@
    finally{busy=false;if(valid(c))save.disabled=!lots.length;}
   };
   return {clear,async open(product){
-   if(!isAdmin()||busy)return;
+   if(!allowed()||busy)return;
    const c={product:product.id,name:product.nombre,branch:branch()};context=c;lots=[];
    el('lotExpiryProduct').textContent=product.nombre;el('lotExpiryLot').replaceChildren();el('lotExpiryValue').value='';el('lotExpiryReason').value='';el('lotExpiryCurrent').textContent='';save.disabled=true;status.textContent='Cargando lotes…';if(!box.open)box.showModal();
    try{
