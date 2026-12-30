@@ -41,6 +41,7 @@ import { fileURLToPath } from 'node:url';
 import ExcelJS from 'exceljs';
 import { readFile } from 'node:fs/promises';
 import { routePermission } from './access-policy.js';
+import { registerLotExpiry } from './lot-expiry.js';
 import { installBranchAdmin } from './branch-admin.js';
 import { readReportDocument } from './report-document.js';
 import { linkProduct, inventoryWorkbook } from './branch-catalog.js';
@@ -190,6 +191,7 @@ app.use(async (req, res, next) => {
 registerSunat(app,{requireAuth,ensureBranchAccess,isAdminUser});
 registerPurchaseCancellation(app,{auth:requireAuth,tx,branchAccess:ensureBranchAccess,audit:writeAudit});
 registerServices(app,{auth:requireAuth,pool,tx,branchAccess:ensureBranchAccess,audit:writeAudit});
+registerLotExpiry(app,{auth:requireAuth,tx,branchAccess:ensureBranchAccess,audit:writeAudit});
 
 app.get('/api/health', async (_req, res) => {
   try {
