@@ -3,9 +3,10 @@
 const escapeHtml=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const n=x=>Number(x).toLocaleString('es-PE',{maximumFractionDigits:3});
 const cost=x=>x.ultimo_costo==null?'':(x.costo_moneda==='PEN'?'S/ ':x.costo_moneda==='USD'?'US$ ':x.costo_moneda?x.costo_moneda+' ':'')+Number(x.ultimo_costo).toFixed(4);
-window.createPurchaseRequirement=function({api,getBranchId,getToken,onCount}){
+window.createPurchaseRequirement=function({api,getBranchId,getToken,onCount,confirm=async()=>true}){
  const $=id=>document.getElementById(id),draft=new Map();let branch=null,page=1,sequence=0,rows=[],total=0,busy=false,generated=null,signature='',draftSequence=0;
  let refreshPending=false;const editing=()=>document.activeElement?.matches?.('[data-request-id]')===true;
+ let clearing=false;
  const visible=()=>document.getElementById('replenishment')?.classList.contains('active');
  const status=message=>{$('rqStatus').textContent=message};
  function invalidate(){generated=null;$('rqSummary').classList.add('hidden')}
@@ -32,16 +33,28 @@ window.createPurchaseRequirement=function({api,getBranchId,getToken,onCount}){
   }catch(e){if(request===sequence){rows=[];total=0;signature='';render();invalidate();status(e.message)}} 
  }
  function items(){return [...draft].map(([producto_id,cantidad])=>({producto_id,cantidad}))}
+ async function clearRequirement(){
+  if(clearing)return;const current=getBranchId(),revision=draftSequence;clearing=true;
+  try{
+   if(!draft.size&&!generated){status('No hay cantidades ni requerimiento para limpiar.');return;}
+   if(!await confirm('¿Limpiar el requerimiento? Se borrarán las cantidades ingresadas en todas las páginas y la lista de pedido generada.'))return;
+   if(current!==getBranchId())return;
+   if(revision!==draftSequence){status('Las cantidades cambiaron. Vuelve a pulsar Limpiar requerimiento.');return;}
+   draft.clear();draftSequence++;invalidate();$('rqSummaryRows').innerHTML='';$('rqSummaryHeading').textContent='';$('rqSummaryText').textContent='';render();
+   status('Requerimiento limpiado. Puedes ingresar cantidades para un nuevo pedido.');
+  }finally{clearing=false;}
+ }
  async function generate(){
   if(busy)return;busy=true;const current=getBranchId(),submittedDraft=draftSequence;$('rqGenerate').disabled=true;
   try{
    const doc=await api('/api/purchasing/requirements/generate',{method:'POST',body:JSON.stringify({sucursal_id:current,items:items()})});
-   if(current!==getBranchId())return;if(submittedDraft!==draftSequence){invalidate();status('Las cantidades cambiaron. Genere nuevamente el requerimiento.');return;}generated=doc;
+   if(current!==getBranchId())return;if(submittedDraft!==draftSequence){invalidate();status(draft.size?'Las cantidades cambiaron. Genere nuevamente el requerimiento.':'Requerimiento limpiado. Puedes ingresar cantidades para un nuevo pedido.');return;}generated=doc;
    $('rqSummaryHeading').textContent=doc.empresa+' · '+doc.sucursal;
    $('rqSummaryRows').innerHTML=doc.items.map(p=>`<tr><td>${escapeHtml(p.codigo_interno)}</td><td>${escapeHtml(p.nombre)}</td><td>${n(p.stock)}</td><td>${n(p.stock_minimo)}</td><td><b>${n(p.cantidad)}</b></td><td>${escapeHtml(cost(p))}</td><td>${escapeHtml(p.proveedor||'Sin proveedor')}</td><td>${escapeHtml(p.sucursal)}</td></tr>`).join('');
    $('rqSummaryText').textContent=doc.items.length+' producto(s) con cantidad mayor a 0. '+(doc.omitidos?doc.omitidos+' ya no requieren reposición y fueron omitidos. ':'')+'Documento informativo: no registra compras ni modifica existencias.';
    $('rqSummary').classList.remove('hidden');status('Requerimiento generado. Puede exportarlo o imprimirlo.');
    await load();
+   if(generated&&current===getBranchId()&&submittedDraft===draftSequence&&visible()){$('rqSummary').scrollIntoView?.({behavior:'smooth',block:'start'});$('rqSummary').focus?.({preventScroll:true});}
   }catch(e){invalidate();status(e.message)}finally{busy=false;$('rqGenerate').disabled=false}
  }
  async function requestDocument(action){
@@ -59,6 +72,7 @@ window.createPurchaseRequirement=function({api,getBranchId,getToken,onCount}){
  $('rqNext').onclick=()=>{if(page*100<total){page++;void load()}};
  $('rqRows').oninput=e=>{const input=e.target.closest('[data-request-id]');if(!input)return;draft.set(input.dataset.requestId,input.value);draftSequence++;invalidate()};
  $('rqGenerate').onclick=generate;
+ for(const id of ['rqClear','rqClearGenerated'])$(id).onclick=()=>clearRequirement().catch(e=>status(e.message));
  $('rqExport').onclick=async()=>{try{const response=await requestDocument('export'),blob=await response.blob(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='Requerimiento_compra.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);status('Excel exportado. No se modificó el inventario.')}catch(e){status(e.message);invalidate()}};
  $('rqPrint').onclick=async()=>{let popup;try{if(!generated)throw new Error('Primero genere el requerimiento.');popup=window.open('','_blank');if(!popup)throw new Error('Permita abrir la ventana de impresión.');popup.opener=null;const r=await requestDocument('print'),doc=await r.json();popup.document.open();popup.document.write(doc.html);popup.document.close();setTimeout(()=>{if(!popup.closed){popup.focus();popup.print()}},250)}catch(e){if(popup&&!popup.closed)popup.close();status(e.message);invalidate()}};
  setInterval(()=>{if(visible()&&!document.hidden&&!busy)void load()},30000);

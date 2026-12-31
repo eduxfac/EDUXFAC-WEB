@@ -471,7 +471,11 @@
 #replenishment .rq-table-wrap{width:100%;overflow-x:auto}
 #replenishment table{min-width:980px;width:100%}
 #replenishment th,#replenishment td{padding:10px 12px;vertical-align:middle}
-#replenishment .rq-quantity{width:145px;background:#fff9db}
+#replenishment .rq-quantity{width:160px;min-height:52px;font-size:22px;font-weight:800;text-align:center;background:#fff9db}
+#replenishment .rq-quantity::placeholder{font-size:13px;font-weight:400}
+#replenishment .rq-table-wrap tbody td:nth-child(3),#replenishment .rq-table-wrap tbody td:nth-child(4){font-size:19px;font-weight:750}
+#replenishment #rqSummaryRows td:nth-child(5){font-size:24px;font-weight:800;color:#134b8a}
+#replenishment #rqSummary{scroll-margin-top:110px}
 #replenishment .rq-pagination,#replenishment .rq-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 #replenishment .rq-pagination{justify-content:flex-end;margin-top:14px}
 @media(max-width:1023px){#replenishment .rq-toolbar{grid-template-columns:1fr 1fr}}
