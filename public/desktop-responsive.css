@@ -471,7 +471,10 @@
 #replenishment .rq-table-wrap{width:100%;overflow-x:auto}
 #replenishment table{min-width:980px;width:100%}
 #replenishment th,#replenishment td{padding:10px 12px;vertical-align:middle}
-#replenishment .rq-quantity{width:160px;min-height:52px;font-size:22px;font-weight:800;text-align:center;background:#fff9db}
+#replenishment .rq-quantity{width:160px;min-height:52px;font-size:22px;font-weight:800;text-align:center;border:1px solid #a9c9ef;border-radius:6px;background:#edf5ff;color:#134b8a}
+#replenishment .rq-number{display:inline-flex;justify-content:center;min-width:44px;padding:6px 10px;border:1px solid currentColor;border-radius:6px;font-size:inherit;font-weight:800;line-height:1.2}
+#replenishment .rq-number-minimum{background:#edf3f9;color:#416285;border-color:#c8d7e8}
+#replenishment .rq-number-order{background:#e6f0ff;color:#134b8a;border-color:#a9c9ef}
 #replenishment .rq-quantity::placeholder{font-size:13px;font-weight:400}
 #replenishment .rq-table-wrap tbody td:nth-child(3),#replenishment .rq-table-wrap tbody td:nth-child(4){font-size:19px;font-weight:750}
 #replenishment #rqSummaryRows td:nth-child(5){font-size:24px;font-weight:800;color:#134b8a}

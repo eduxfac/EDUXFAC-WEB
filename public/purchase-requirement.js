@@ -2,6 +2,8 @@
 'use strict';
 const escapeHtml=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const n=x=>Number(x).toLocaleString('es-PE',{maximumFractionDigits:3});
+const numberBadge=(value,tone)=>'<span class="stock-badge rq-number '+tone+'">'+n(value)+'</span>';
+const stockBadge=value=>numberBadge(value,Number(value)<=10?'stock-low':Number(value)<=20?'stock-mid':'stock-ok');
 const cost=x=>x.ultimo_costo==null?'':(x.costo_moneda==='PEN'?'S/ ':x.costo_moneda==='USD'?'US$ ':x.costo_moneda?x.costo_moneda+' ':'')+Number(x.ultimo_costo).toFixed(4);
 window.createPurchaseRequirement=function({api,getBranchId,getToken,onCount,confirm=async()=>true}){
  const $=id=>document.getElementById(id),draft=new Map();let branch=null,page=1,sequence=0,rows=[],total=0,busy=false,generated=null,signature='',draftSequence=0;
@@ -11,7 +13,7 @@ window.createPurchaseRequirement=function({api,getBranchId,getToken,onCount,conf
  const status=message=>{$('rqStatus').textContent=message};
  function invalidate(){generated=null;$('rqSummary').classList.add('hidden')}
  function render(){
-  $('rqRows').innerHTML=rows.map(p=>`<tr><td>${escapeHtml(p.codigo_interno)}</td><td><b>${escapeHtml(p.nombre)}</b></td><td>${n(p.stock)}</td><td>${n(p.stock_minimo)}</td><td>${escapeHtml(p.sucursal)}</td><td>${escapeHtml(cost(p))}</td><td>${escapeHtml(p.proveedor||'Sin proveedor')}</td><td><input class="input rq-quantity" type="number" min="0" max="999999999.999" step="0.001" inputmode="decimal" data-request-id="${escapeHtml(p.id)}" aria-label="Cantidad a pedir de ${escapeHtml(p.nombre)}" placeholder="Sin cantidad" value="${escapeHtml(draft.get(p.id)??'')}"></td></tr>`).join('')||'<tr><td colspan="8">No hay productos con stock menor o igual al mínimo.</td></tr>';
+  $('rqRows').innerHTML=rows.map(p=>`<tr><td>${escapeHtml(p.codigo_interno)}</td><td><b>${escapeHtml(p.nombre)}</b></td><td>${stockBadge(p.stock)}</td><td>${numberBadge(p.stock_minimo,'rq-number-minimum')}</td><td>${escapeHtml(p.sucursal)}</td><td>${escapeHtml(cost(p))}</td><td>${escapeHtml(p.proveedor||'Sin proveedor')}</td><td><input class="input rq-quantity" type="number" min="0" max="999999999.999" step="0.001" inputmode="decimal" data-request-id="${escapeHtml(p.id)}" aria-label="Cantidad a pedir de ${escapeHtml(p.nombre)}" placeholder="Sin cantidad" value="${escapeHtml(draft.get(p.id)??'')}"></td></tr>`).join('')||'<tr><td colspan="8">No hay productos con stock menor o igual al mínimo.</td></tr>';
   $('rqCount').textContent=total+' producto(s) para reposición';$('rqPage').textContent='Página '+page+' de '+Math.max(1,Math.ceil(total/100));$('rqPrevious').disabled=page<=1;$('rqNext').disabled=page*100>=total;
  }
  async function load({reset=false}={}){
@@ -50,7 +52,7 @@ window.createPurchaseRequirement=function({api,getBranchId,getToken,onCount,conf
    const doc=await api('/api/purchasing/requirements/generate',{method:'POST',body:JSON.stringify({sucursal_id:current,items:items()})});
    if(current!==getBranchId())return;if(submittedDraft!==draftSequence){invalidate();status(draft.size?'Las cantidades cambiaron. Genere nuevamente el requerimiento.':'Requerimiento limpiado. Puedes ingresar cantidades para un nuevo pedido.');return;}generated=doc;
    $('rqSummaryHeading').textContent=doc.empresa+' · '+doc.sucursal;
-   $('rqSummaryRows').innerHTML=doc.items.map(p=>`<tr><td>${escapeHtml(p.codigo_interno)}</td><td>${escapeHtml(p.nombre)}</td><td>${n(p.stock)}</td><td>${n(p.stock_minimo)}</td><td><b>${n(p.cantidad)}</b></td><td>${escapeHtml(cost(p))}</td><td>${escapeHtml(p.proveedor||'Sin proveedor')}</td><td>${escapeHtml(p.sucursal)}</td></tr>`).join('');
+   $('rqSummaryRows').innerHTML=doc.items.map(p=>`<tr><td>${escapeHtml(p.codigo_interno)}</td><td>${escapeHtml(p.nombre)}</td><td>${stockBadge(p.stock)}</td><td>${numberBadge(p.stock_minimo,'rq-number-minimum')}</td><td>${numberBadge(p.cantidad,'rq-number-order')}</td><td>${escapeHtml(cost(p))}</td><td>${escapeHtml(p.proveedor||'Sin proveedor')}</td><td>${escapeHtml(p.sucursal)}</td></tr>`).join('');
    $('rqSummaryText').textContent=doc.items.length+' producto(s) con cantidad mayor a 0. '+(doc.omitidos?doc.omitidos+' ya no requieren reposición y fueron omitidos. ':'')+'Documento informativo: no registra compras ni modifica existencias.';
    $('rqSummary').classList.remove('hidden');status('Requerimiento generado. Puede exportarlo o imprimirlo.');
    await load();

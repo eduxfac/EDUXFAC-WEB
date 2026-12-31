@@ -38,3 +38,20 @@ modificaciones a registros reales.
 
 Evidencias: `../outputs/requirement-usability-20261230/DEPLOYMENT_RESULT.json`,
 `BROWSER_RESULT.json` y `generated-and-scrolled.png` en la misma carpeta.
+
+## Números en recuadros
+
+Publicado el 30/12/2026 a las 20:01 (Lima), 31/12/2026 a las 01:01 UTC.
+Stock actual, mínimo y cantidad solicitada se muestran en recuadros con borde
+y fondo de color. Stock usa los mismos umbrales de Ventas: hasta 10 rojo,
+hasta 20 ámbar y más de 20 verde. Mínimo y pedido usan tonos azules. Los
+campos editables conservan tamaño grande con borde y fondo azul claro.
+
+Diez pruebas UI existentes aprobadas y tres verificaciones del navegador
+sintético confirmaron que generación, desplazamiento y limpieza se conservan.
+Respaldo validado de archivos y PostgreSQL:
+`/home/eduxadmin/requirement-number-badges-20261230-1798678893235`.
+HTML, JavaScript y CSS verificados por hash; `/requerimientos` y salud HTTP 200,
+CSP válido y demás archivos de aplicación intactos.
+Evidencia: `../outputs/requirement-number-badges-20261230/DEPLOYMENT_RESULT.json`,
+`PUBLIC_VERIFICATION.json` y `generated-and-scrolled.png` en esa carpeta.
